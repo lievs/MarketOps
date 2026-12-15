@@ -43,6 +43,18 @@ export async function collectCompetitorObservation(tracker) {
   if (!response.ok) throw new Error(`Страница вернула HTTP ${response.status}.`);
   const html = await response.text();
   const card = parseCard(html, tracker.url);
+  if (tracker.searchUrl) {
+    try {
+      const searchResponse = await fetch(tracker.searchUrl, { headers: { "User-Agent": "MarketOps competitor monitor/1.0", Accept: "text/html,application/xhtml+xml" }, signal: AbortSignal.timeout(15000) });
+      if (searchResponse.ok) {
+        const searchHtml = await searchResponse.text();
+        const target = tracker.url.replace(/https?:\/\/[^/]+/i, "").split(/[?#]/)[0].replace(/\/$/, "");
+        const links = [...searchHtml.matchAll(/href=["']([^"']+)["']/gi)].map((match) => match[1].replace(/&amp;/g, "&").replace(/\/$/, ""));
+        const position = links.findIndex((link) => link.includes(target) || target.includes(link));
+        card.position = position >= 0 ? position + 1 : null;
+      }
+    } catch { card.position = null; }
+  }
   return { capturedAt: new Date().toISOString(), source: "public-page", ...card };
 }
 
