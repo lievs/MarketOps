@@ -47,6 +47,8 @@ export class JsonStore {
     }));
     this.state.activity ||= [];
     this.state.changeJournal ||= [];
+    // This release is advisory-only: agents may analyse and propose, but never approve or execute actions.
+    this.state.decisionMode = "advisory";
     this.state.settings = { targetDrr: 14, minCtr: 2, maxReturnRate: 16, maxStockDays: 90, salesDropThreshold: 15, maxBasketPrice: 600, maxHomePageSharePercent: 35, minStockUnits: 10, excessStockDays: 60, ...this.state.settings };
     this.state.competitorTrackers ||= [];
     this.state.economics = {
@@ -140,7 +142,7 @@ export class JsonStore {
   }
 
   async updateExecutionPolicy(patch) {
-    this.state.executionPolicy = { ...this.state.executionPolicy, ...patch };
+    this.state.executionPolicy = { ...this.state.executionPolicy, ...patch, requireApproval: true };
     this.state.meta.updatedAt = new Date().toISOString();
     await this.save();
     return structuredClone(this.state.executionPolicy);
@@ -347,14 +349,9 @@ export class JsonStore {
       this.state.actionStatuses ||= {};
       const analysis = analyzeState(this.state);
       for (const agent of this.state.agents) {
-        const shouldRun = agent.enabled && agent.mode === "auto" && (agentId === null || agent.id === agentId);
-        if (!shouldRun) continue;
-        for (const action of analysis.actions) {
-          if (action.ownerAgentId === agent.id && action.status === "pending") {
-            this.state.actionStatuses[action.id] = "approved";
-            agent.lastAutomationCount += 1;
-          }
-        }
+        // Deliberately do not approve actions here. Approval is always a human action
+        // in the advisory-only release, regardless of the persisted legacy mode value.
+        if (agent.enabled && (agentId === null || agent.id === agentId)) agent.lastAutomationCount = 0;
       }
       this.state.meta.updatedAt = now;
       await this.save();

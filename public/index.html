@@ -322,8 +322,8 @@
                 <p class="panel-copy">Цена корзины и доля главной проверяются только там, где рекламный API возвращает эти поля. Отсутствующие данные агент помечает, а не восстанавливает догадками.</p>
               </article>
               <article class="panel">
-                <div class="panel-header"><div><span class="eyebrow">Безопасность</span><h2>Исполнение действий</h2></div><label class="switch"><input id="execution-enabled" type="checkbox"><span class="switch-track"></span></label></div>
-                <p class="panel-copy">Внешние операции доступны только после согласования, в пределах лимитов и с записью результата.</p>
+                <div class="panel-header"><div><span class="eyebrow">Безопасность</span><h2>Исполнение действий</h2></div><label class="switch" title="Разрешить только ручное выполнение после согласования"><input id="execution-enabled" type="checkbox"><span class="switch-track"></span></label></div>
+                <p class="panel-copy">Эта версия не принимает решения самостоятельно: агенты только анализируют и формируют рекомендации. Внешнее действие возможно только после ручного согласования пользователем и записывается в журнал.</p>
                 <form id="execution-policy-form" class="settings-form">
                   <label class="form-field">Максимальное изменение цены, %<input id="max-price-change" type="number" min="1" max="50"></label>
                   <label class="form-field">Лимит рекламного расхода в день, ₽<input id="max-ad-spend" type="number" min="0" step="100"></label>

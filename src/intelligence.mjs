@@ -339,8 +339,10 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
   const categoryMap = new Map();
   for (const product of analysis.products) {
     const category = product.content?.category || product.category || "Без категории";
-    const item = categoryMap.get(category) || { name: category, orders: 0, previousOrders: 0, sales: 0, previousSales: 0, revenue: 0, previousRevenue: 0, adSpend: 0, profit: 0, stock: 0, products: 0 };
+    const item = categoryMap.get(category) || { name: category, orders: 0, previousOrders: 0, ordersRevenue: 0, previousOrdersRevenue: 0, sales: 0, previousSales: 0, revenue: 0, previousRevenue: 0, adSpend: 0, profit: 0, stock: 0, products: 0 };
     item.orders += Number(product.current?.orders || 0); item.previousOrders += Number(product.previous?.orders || 0);
+    item.ordersRevenue += Number(product.current?.orders || 0) * Number(product.price || 0);
+    item.previousOrdersRevenue += Number(product.previous?.orders || 0) * Number(product.price || 0);
     item.sales += Number(product.current?.sales || 0); item.previousSales += Number(product.previous?.sales || 0);
     item.revenue += Number(product.current?.revenue || 0); item.previousRevenue += Number(product.previous?.revenue || 0);
     item.profit += Number(profitByKey.get(`${product.accountId}:${product.sku}`)?.profit || 0);
@@ -353,8 +355,11 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     if (categoryMap.has(category)) categoryMap.get(category).adSpend += Number(campaign.spend || 0);
   }
   const categories = [...categoryMap.values()].map((item) => ({
-    ...item, orderChange: change(item.orders, item.previousOrders), salesChange: change(item.sales, item.previousSales), revenueChange: change(item.revenue, item.previousRevenue),
-    drrToSales: item.revenue ? round(item.adSpend / item.revenue * 100) : null, margin: item.revenue ? round(item.profit / item.revenue * 100) : null
+    ...item, orderChange: change(item.orders, item.previousOrders), ordersRevenueChange: change(item.ordersRevenue, item.previousOrdersRevenue), salesChange: change(item.sales, item.previousSales), revenueChange: change(item.revenue, item.previousRevenue),
+    drrToOrders: item.ordersRevenue ? round(item.adSpend / item.ordersRevenue * 100) : null,
+    drrToSales: item.revenue ? round(item.adSpend / item.revenue * 100) : null,
+    marginRubles: round(item.profit, 0), margin: item.revenue ? round(item.profit / item.revenue * 100) : null,
+    marginChange: null
   })).sort((a, b) => b.revenue - a.revenue);
   const excessStock = supplyPlan.rows.filter((row) => row.coverageDays !== null && row.coverageDays > Number(analysis.settings.excessStockDays || 60))
     .map((row) => {
@@ -366,11 +371,11 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     { id: "orders-rubles", label: "Заказы, ₽", value: round(estimatedOrderRevenue, 0), changePercent: change(estimatedOrderRevenue, previousEstimatedOrderRevenue), source: "estimated", note: "оценка: заказы × текущая цена" },
     { id: "sales-units", label: "Продажи, шт.", value: analysis.summary.sales, changePercent: change(analysis.summary.sales, previousSales), source: "fact" },
     { id: "sales-rubles", label: "Продажи, ₽", value: analysis.summary.revenue, changePercent: change(analysis.summary.revenue, previousRevenue), source: "fact" },
-    { id: "drr-orders", label: "ДРР в заказы", value: drrToOrders, unit: "%", changePercent: null, source: "estimated", note: "расход / оценочная сумма заказов" },
-    { id: "drr-sales", label: "ДРР в продажи", value: drrToSales, unit: "%", changePercent: null, source: "calculated" },
-    { id: "ad-spend", label: "РК факт", value: analysis.summary.adSpend, changePercent: null, source: "fact" },
-    { id: "margin", label: "Маржа", value: profitability.totals.margin, unit: "%", changePercent: null, source: "estimated" },
-    { id: "profit", label: "Прибыль", value: profitability.totals.profit, changePercent: null, source: "estimated" },
+    { id: "drr-orders", label: "ДРР в заказы", value: drrToOrders, unit: "%", changePercent: null, source: "estimated", note: "расход / оценочная сумма заказов; дневная база пока не передаётся API" },
+    { id: "drr-sales", label: "ДРР в продажи", value: drrToSales, unit: "%", changePercent: null, source: "calculated", note: "динамика появится после загрузки дневных срезов" },
+    { id: "ad-spend", label: "РК факт", value: analysis.summary.adSpend, changePercent: null, source: "fact", note: "динамика требует дневного среза расходов" },
+    { id: "margin", label: "Маржа", value: profitability.totals.margin, unit: "%", changePercent: null, source: "estimated", note: "оценка по заданной экономике" },
+    { id: "profit", label: "Маржа, ₽", value: profitability.totals.profit, changePercent: null, source: "estimated", note: "изменение к вчера не рассчитывается без дневной экономики" },
     { id: "baskets", label: "Корзины", value: baskets, changePercent: baskets === null ? null : change(baskets, previousBaskets), source: baskets === null ? "unavailable" : "fact", note: baskets === null ? "источник не передал добавления в корзину" : null }
   ];
   const highlights = [
@@ -387,6 +392,7 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     highlights, kpis, categories, excessStock,
     decisions: topActions.map((action) => ({ id: action.id, title: action.title, ownerAgentId: action.ownerAgentId, dueDays: action.dueDays, metric: action.metric })),
     riskEstimate: { missedRevenue: missedRevenueRisk, note: "Сценарная оценка по текущей скорости продаж и цене, не гарантированный убыток." },
+    periodBasis: { current: `${analysis.meta?.periodDays || 30} дней`, previous: `предыдущие ${analysis.meta?.periodDays || 30} дней`, note: "До подключения дневных срезов показатели сравниваются с сопоставимым периодом, а не с календарным вчерашним днём." },
     dataQuality: {
       profitabilityCoverage: profitability.products.length ? Math.round(sum(profitability.products, (product) => product.completeness) / profitability.products.length) : 0,
       apiModulesAvailable: sum(state.connections || [], (connection) => Object.values(connection.capabilityStatus || {}).filter((item) => item.state === "ok").length)

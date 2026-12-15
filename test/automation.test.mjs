@@ -6,7 +6,7 @@ import os from "node:os";
 import { JsonStore } from "../src/store.mjs";
 import { analyzeState } from "../src/analytics.mjs";
 
-test("автономный агент согласовывает только задачи своего контура", async () => {
+test("агент только формирует рекомендации и ничего не согласовывает сам", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "marketops-store-test-"));
   try {
     const store = new JsonStore(path.join(directory, "state.json"));
@@ -17,8 +17,8 @@ test("автономный агент согласовывает только з
     const supplyActions = analysis.actions.filter((action) => action.ownerAgentId === "supply-planner");
     const advertisingActions = analysis.actions.filter((action) => action.ownerAgentId === "ads-operator");
     assert.ok(supplyActions.length > 0);
-    assert.ok(supplyActions.every((action) => action.status === "approved"));
-    assert.ok(advertisingActions.some((action) => action.status === "pending"));
+    assert.ok(supplyActions.every((action) => action.status === "pending"));
+    assert.ok(advertisingActions.every((action) => action.status === "pending"));
   } finally {
     await rm(directory, { recursive: true, force: true });
   }

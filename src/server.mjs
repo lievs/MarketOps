@@ -59,6 +59,8 @@ function dashboardPayload() {
   return {
     ...analysis,
     ...intelligence,
+    decisionMode: "advisory",
+    decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
     connections: currentState.connections || [],
     agents,
     automation: currentState.automation,
@@ -519,8 +521,8 @@ async function handleApi(request, response, pathname) {
     if (!requirePermission(response, "manage_settings")) return;
     const body = await readJson(request);
     const patch = {};
-    if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-    if (typeof body.requireApproval === "boolean") patch.requireApproval = body.requireApproval;
+    // Every external action still requires an explicit human approval.
+    patch.requireApproval = true;
     if (Number.isFinite(Number(body.maxPriceChangePercent))) patch.maxPriceChangePercent = Math.min(50, Math.max(1, Number(body.maxPriceChangePercent)));
     if (Number.isFinite(Number(body.maxDailyAdSpend))) patch.maxDailyAdSpend = Math.max(0, Number(body.maxDailyAdSpend));
     await store.updateExecutionPolicy(patch);
@@ -681,7 +683,8 @@ async function handleApi(request, response, pathname) {
       const body = await readJson(request);
       const patch = {};
       if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
-      if (body.mode && new Set(["monitor", "approval", "auto"]).has(body.mode)) patch.mode = body.mode;
+      if (body.mode && new Set(["monitor", "approval"]).has(body.mode)) patch.mode = body.mode;
+      if (body.mode === "auto") return sendJson(response, 409, { error: "Автономный режим отключён в этой версии. Доступны только наблюдение и подготовка рекомендаций." });
       if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых изменений агента." });
       if (patch.enabled === true) patch.lastRunAt = new Date().toISOString();
       await store.updateAgent(agentId, patch);
