@@ -465,6 +465,7 @@ async function handleApi(request, response, pathname) {
     if (request.method === "POST" && !id) {
       const body = await readJson(request);
       const item = { id: randomUUID(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), enabled: true, ...body };
+      item.autoCollect = body.autoCollect === undefined ? Boolean(item.url) : Boolean(body.autoCollect);
       if (resource === "competitors" && !item.name && !item.url && !item.sku) return sendJson(response, 400, { error: "Для конкурента укажите название, ссылку или артикул." });
       if (resource === "launches" && !item.name) return sendJson(response, 400, { error: "Для запуска укажите название товара." });
       await store.addOperationItem(collection, item);
