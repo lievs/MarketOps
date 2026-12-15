@@ -78,6 +78,7 @@ npm test
 - `POST /api/operations/snapshot` — вручную сохранить дневной срез;
 - `GET /api/operations/competitors` — список наблюдаемых конкурентов;
 - `POST/PATCH/DELETE /api/operations/competitors/:id` — управление наблюдениями конкурентов;
+- `POST /api/operations/competitors/:id/observations` — добавить ручной ценовой/рейтинговый срез конкурента;
 - `POST/PATCH/DELETE /api/operations/launches/:id` — этапы запуска товара;
 - `POST/PATCH/DELETE /api/operations/suppliers/:id` — база поставщиков;
 - `POST/PATCH/DELETE /api/operations/compliance/:id` — документы и сроки соответствия;

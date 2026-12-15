@@ -472,6 +472,22 @@ async function handleApi(request, response, pathname) {
       return sendJson(response, 200, dashboardPayload());
     }
   }
+  const competitorObservationMatch = pathname.match(/^\/api\/operations\/competitors\/([^/]+)\/observations$/);
+  if (request.method === "POST" && competitorObservationMatch) {
+    if (!requirePermission(response, "manage_settings")) return;
+    const id = decodeURIComponent(competitorObservationMatch[1]);
+    const competitor = (store.get().competitorTrackers || []).find((item) => String(item.id) === id);
+    if (!competitor) return sendJson(response, 404, { error: "Конкурент не найден." });
+    const body = await readJson(request);
+    const observation = {
+      capturedAt: body.capturedAt || new Date().toISOString(), price: Number.isFinite(Number(body.price)) ? Number(body.price) : null,
+      rating: Number.isFinite(Number(body.rating)) ? Number(body.rating) : null, reviews: Number.isFinite(Number(body.reviews)) ? Number(body.reviews) : null,
+      position: Number.isFinite(Number(body.position)) ? Number(body.position) : null, source: String(body.source || "manual")
+    };
+    const history = [...(competitor.observations || []), observation].slice(-180);
+    await store.updateOperationItem("competitorTrackers", id, { observations: history, lastCheckedAt: observation.capturedAt, lastPrice: observation.price });
+    return sendJson(response, 201, dashboardPayload());
+  }
   if (request.method === "PATCH" && pathname === "/api/operations/finance-plan") {
     if (!requirePermission(response, "approve")) return;
     const body = await readJson(request);
