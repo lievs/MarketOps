@@ -29,6 +29,7 @@
           <button class="nav-item" data-view="finance"><span class="nav-icon">₽</span>Прибыль</button>
           <button class="nav-item" data-view="supply"><span class="nav-icon">▦</span>Поставки</button>
           <button class="nav-item" data-view="communications"><span class="nav-icon">●</span>Отзывы</button>
+          <button class="nav-item" data-view="competitors"><span class="nav-icon">◉</span>Конкуренты <span class="nav-count" id="nav-competitor-count">0</span></button>
           <button class="nav-item" data-view="report"><span class="nav-icon">≡</span>Отчёт руководителя</button>
           <button class="nav-item" data-view="import"><span class="nav-icon">⇧</span>Импорт данных</button>
           <button class="nav-item" data-view="connections"><span class="nav-icon">⛓</span>Подключения</button>
@@ -245,6 +246,35 @@
               <div class="report-actions"><a class="secondary-button button-link" href="/api/reports/daily.txt" download>Скачать TXT</a><button class="primary-button" id="send-daily-report">Отправить в Telegram</button></div>
             </div>
             <article class="report-card" id="daily-report"></article>
+          </section>
+
+          <section class="view" id="view-competitors">
+            <div class="section-intro">
+              <div><span class="eyebrow">Мониторинг рынка</span><h2>Конкуренты</h2><p>История цен, рейтингов, отзывов и позиций по каждому наблюдаемому конкуренту.</p></div>
+              <div class="header-actions"><input id="competitor-page-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" id="competitor-page-import">Импорт Excel</button></div>
+            </div>
+            <div class="competitor-layout">
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">Список наблюдения</span><h2>Конкуренты</h2></div><span class="period-chip" id="competitor-page-count">0</span></div>
+                <div id="competitor-page-list" class="competitor-page-list"></div>
+                <form id="competitor-page-form" class="competitor-add-form">
+                  <strong>Добавить конкурента</strong>
+                  <input id="competitor-page-name" placeholder="Название / продавец" required>
+                  <input id="competitor-page-url" placeholder="Ссылка на карточку">
+                  <input id="competitor-page-search-url" placeholder="Ссылка на поиск для проверки позиции">
+                  <input id="competitor-page-price" type="number" min="0" placeholder="Текущая цена">
+                  <button class="primary-button" type="submit">Добавить</button>
+                </form>
+              </article>
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">История наблюдений</span><h2 id="competitor-history-title">Выберите конкурента</h2></div><span class="period-chip" id="competitor-history-status">нет данных</span></div>
+                <div id="competitor-history"></div>
+              </article>
+            </div>
+            <article class="panel competitor-alert-panel">
+              <div class="panel-header"><div><span class="eyebrow">Контроль изменений</span><h2>Последние уведомления</h2></div></div>
+              <div id="competitor-alerts" class="competitor-alerts"></div>
+            </article>
           </section>
 
           <section class="view" id="view-import">
