@@ -44,3 +44,11 @@ export async function sendTelegramBrief(credentials, brief) {
     disable_web_page_preview: true
   });
 }
+
+export async function sendTelegramAlert(credentials, text) {
+  return telegramRequest(credentials.token, "sendMessage", {
+    chat_id: credentials.chatId,
+    text: `MarketOps\n${text}`,
+    disable_web_page_preview: true
+  });
+}

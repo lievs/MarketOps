@@ -64,6 +64,7 @@ export function buildOperationsView(state, analysis) {
   return {
     dailySnapshots: snapshots.slice(0, 90),
     competitors,
+    competitorAlerts: (state.competitorAlerts || []).slice(0, 50),
     launches,
     suppliers,
     complianceDocuments: compliance,

@@ -1039,6 +1039,22 @@ async function importFile(file) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function importCompetitorsExcel(file) {
+  if (!file) return;
+  if (file.size > 5 * 1024 * 1024) return showToast("Файл больше 5 МБ.", "error");
+  try {
+    const content = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    state.dashboard = await api("/api/operations/competitors/import", { method: "POST", body: JSON.stringify({ content }) });
+    renderAll();
+    showToast(`Импортировано конкурентов: ${state.dashboard.operations?.competitors?.length || 0}`);
+  } catch (error) { showToast(error.message, "error"); }
+}
+
 function bindEvents() {
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
@@ -1062,6 +1078,8 @@ function bindEvents() {
   $("#discover-market").addEventListener("click", discoverMarketNiches);
   $("#import-market-file").addEventListener("click", () => $("#market-file-input").click());
   $("#market-file-input").addEventListener("change", (event) => importMarketObservations(event.target.files[0]));
+  $("#import-competitors").addEventListener("click", () => $("#competitor-file").click());
+  $("#competitor-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#download-market-template").addEventListener("click", downloadMarketTemplate);
   $("#clear-market-demo").addEventListener("click", clearMarketDemo);
   $("#scenario-candidate").addEventListener("change", (event) => setScenarioCandidate(event.target.value));

@@ -11,12 +11,14 @@ import { CredentialVault } from "./vault.mjs";
 import { marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
 import { buildIntelligence, enrichAgents, ROLE_PERMISSIONS, userCan } from "./intelligence.mjs";
 import { executeAction, previewExecution, rollbackExecution } from "./executor.mjs";
-import { formatDailyBrief, sendTelegramBrief, testTelegram } from "./notifier.mjs";
+import { formatDailyBrief, sendTelegramAlert, sendTelegramBrief, testTelegram } from "./notifier.mjs";
 import { calculateOpportunityScenario } from "./market-intelligence.mjs";
 import { importMarketRows } from "./market-importer.mjs";
 import { analyzeAgentWithAI, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
 import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
 import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
+import { refreshCompetitors } from "./competitor-monitor.mjs";
+import XLSX from "xlsx";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = path.join(rootDir, "public");
@@ -165,6 +167,7 @@ async function runSystemCycle(source = "manual", forceSync = true) {
     await store.runEnabledAgents();
     await store.addActivity({ type: "agents", status: "success", title: "Цифровая команда завершила анализ", detail: `${store.get().agents.filter((agent) => agent.enabled).length} агентов обновили заключения`, source });
   }
+  const competitorAlerts = await refreshCompetitors(store.get(), store);
   await store.recordDailySnapshot(buildDailySnapshot(store.get(), analyzeState(store.get())));
   const completedAt = new Date().toISOString();
   const nextBase = Math.min(automation.syncIntervalMinutes, automation.agentIntervalMinutes);
@@ -176,6 +179,14 @@ async function runSystemCycle(source = "manual", forceSync = true) {
   });
   const notificationState = store.get();
   const telegram = vault.get("integration-telegram");
+  if (telegram && notificationState.notifications?.telegramEnabled && competitorAlerts.length) {
+    try {
+      const lines = competitorAlerts.slice(0, 10).map((item) => `• ${item.name}: ${item.reasons.join("; ")}`).join("\n");
+      await sendTelegramAlert(telegram, `Изменения у конкурентов\n${lines}`);
+    } catch (error) {
+      await store.addActivity({ type: "notification", status: "error", title: "Не удалось отправить уведомление о конкурентах", detail: error.message, source });
+    }
+  }
   const shouldNotifyUrgent = notificationState.notifications?.telegramEnabled && notificationState.notifications?.notifyUrgent && errors.length === 0;
   const brief = telegram ? dashboardPayload().dailyBrief : null;
   let dailySent = false;
@@ -487,6 +498,31 @@ async function handleApi(request, response, pathname) {
     const history = [...(competitor.observations || []), observation].slice(-180);
     await store.updateOperationItem("competitorTrackers", id, { observations: history, lastCheckedAt: observation.capturedAt, lastPrice: observation.price });
     return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/operations/competitors/import") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    if (!body.content) return sendJson(response, 400, { error: "Передайте Excel-файл в поле content в Base64." });
+    let rows;
+    try {
+      const workbook = XLSX.read(Buffer.from(String(body.content), "base64"), { type: "buffer" });
+      const firstSheet = workbook.Sheets[workbook.SheetNames[0]];
+      rows = XLSX.utils.sheet_to_json(firstSheet, { defval: "" });
+    } catch (error) { return sendJson(response, 400, { error: `Не удалось прочитать Excel: ${error.message}` }); }
+    const normalize = (value) => String(value || "").trim().toLowerCase().replace(/[\s_]+/g, " ");
+    const pick = (row, names) => { const key = Object.keys(row).find((candidate) => names.includes(normalize(candidate))); return key ? row[key] : ""; };
+    let imported = 0;
+    for (const row of rows) {
+      const url = String(pick(row, ["ссылка", "url", "ссылка на карточку", "карточка"])).trim();
+      const name = String(pick(row, ["название", "конкурент", "продавец", "товар"])).trim();
+      const sku = String(pick(row, ["артикул", "sku", "id"])).trim();
+      if (!url && !name && !sku) continue;
+      const item = { id: randomUUID(), name: name || sku || url, url: url || null, sku: sku || null, marketplace: String(pick(row, ["площадка", "marketplace"])).trim().toLowerCase() || null, lastPrice: Number(pick(row, ["цена", "price"])) || null, autoCollect: true, enabled: true, observations: [], createdAt: new Date().toISOString(), updatedAt: new Date().toISOString() };
+      await store.addOperationItem("competitorTrackers", item);
+      imported += 1;
+    }
+    await store.addActivity({ type: "market", status: "success", title: "Импорт конкурентов завершён", detail: `Добавлено наблюдений: ${imported}`, source: "excel-import" });
+    return sendJson(response, 201, { ...dashboardPayload(), imported });
   }
   if (request.method === "PATCH" && pathname === "/api/operations/finance-plan") {
     if (!requirePermission(response, "approve")) return;

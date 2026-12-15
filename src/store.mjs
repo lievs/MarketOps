@@ -51,6 +51,7 @@ export class JsonStore {
     this.state.decisionMode = "advisory";
     this.state.settings = { targetDrr: 14, minCtr: 2, maxReturnRate: 16, maxStockDays: 90, salesDropThreshold: 15, maxBasketPrice: 600, maxHomePageSharePercent: 35, minStockUnits: 10, excessStockDays: 60, ...this.state.settings };
     this.state.competitorTrackers ||= [];
+    this.state.competitorAlerts ||= [];
     this.state.dailySnapshots ||= [];
     this.state.productLaunches ||= [];
     this.state.suppliers ||= [];
