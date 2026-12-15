@@ -658,6 +658,29 @@ function renderSystem() {
   $("#max-price-change").value = policy.maxPriceChangePercent || 10;
   $("#max-ad-spend").value = policy.maxDailyAdSpend || 5000;
   $("#system-status").innerHTML = `<div><span>Последний полный цикл</span><strong>${formatDate(automation.lastCycleAt)}</strong></div><div><span>Следующая проверка</span><strong>${automation.enabled === false ? "приостановлена" : formatDate(automation.nextCycleAt)}</strong></div><div><span>Внешняя запись</span><strong>${policy.enabled ? "разрешена в пределах политики" : "выключена · безопасный режим"}</strong></div>`;
+  const operations = state.dashboard.operations || {};
+  const alerts = operations.alerts || {};
+  const stats = operations.recommendationStats || {};
+  $("#operations-summary").innerHTML = [
+    ["Дневных срезов", operations.dailySnapshots?.length || 0],
+    ["Конкурентов", operations.competitors?.length || 0],
+    ["Запусков", operations.launches?.length || 0],
+    ["Поставщиков", operations.suppliers?.length || 0],
+    ["Документов на контроль", alerts.expiringDocuments || 0],
+    ["Рекомендаций ожидают решения", stats.pending || 0],
+    ["Отслежено результатов", stats.tracked || 0],
+    ["Точность по факту", stats.accuracy === null || stats.accuracy === undefined ? "нет базы" : `${stats.accuracy}%`]
+  ].map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+  const list = (items, label, field = "name") => (items || []).slice(0, 5).map((item) => `<span class="capability ok">${escapeHtml(item[field] || item.title || item.id)}${item.status ? ` · ${escapeHtml(item.status)}` : ""}</span>`).join(" ") || `<span class="muted-copy">нет записей</span>`;
+  $("#operations-lists").innerHTML = `<div><strong>Конкуренты:</strong> ${list(operations.competitors)}</div><div><strong>Запуски:</strong> ${list(operations.launches)}</div><div><strong>Поставщики:</strong> ${list(operations.suppliers)}</div><div><strong>Документы:</strong> ${list(operations.complianceDocuments, "", "title")}</div>`;
+  const submitOperation = async (form, resource, body) => {
+    try { state.dashboard = await api(`/api/operations/${resource}`, { method: "POST", body: JSON.stringify(body) }); form.reset(); renderAll(); showToast("Запись сохранена"); }
+    catch (error) { showToast(error.message, "error"); }
+  };
+  $("#competitor-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "competitors", { name: $("#competitor-name").value.trim(), url: $("#competitor-url").value.trim(), price: Number($("#competitor-price").value) || null }); };
+  $("#launch-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "launches", { name: $("#launch-name").value.trim(), budget: Number($("#launch-budget").value) || 0, status: $("#launch-status").value }); };
+  $("#supplier-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "suppliers", { name: $("#supplier-name").value.trim(), contact: $("#supplier-contact").value.trim(), moq: Number($("#supplier-moq").value) || 0 }); };
+  $("#compliance-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "compliance", { title: $("#compliance-title").value.trim(), expiresAt: $("#compliance-expires").value || null, sku: $("#compliance-sku").value.trim() }); };
   const typeLabels = { sync: "Синхронизация", agents: "Агенты", ai: "ИИ", system: "Система", market: "Рынок", execution: "Исполнение", notification: "Уведомления", security: "Безопасность" };
   const activity = state.dashboard.activity || [];
   $("#activity-list").innerHTML = activity.length ? activity.map((entry) => `<div class="activity-item ${entry.status || "success"}"><i></i><div><strong>${escapeHtml(entry.title)}</strong><p>${escapeHtml(entry.detail || "")}</p></div><div class="activity-time"><span>${typeLabels[entry.type] || escapeHtml(entry.type)}</span><time>${formatDate(entry.at)}</time></div></div>`).join("") : `<div class="empty-state">Журнал пока пуст.</div>`;

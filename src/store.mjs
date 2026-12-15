@@ -51,6 +51,12 @@ export class JsonStore {
     this.state.decisionMode = "advisory";
     this.state.settings = { targetDrr: 14, minCtr: 2, maxReturnRate: 16, maxStockDays: 90, salesDropThreshold: 15, maxBasketPrice: 600, maxHomePageSharePercent: 35, minStockUnits: 10, excessStockDays: 60, ...this.state.settings };
     this.state.competitorTrackers ||= [];
+    this.state.dailySnapshots ||= [];
+    this.state.productLaunches ||= [];
+    this.state.suppliers ||= [];
+    this.state.complianceDocuments ||= [];
+    this.state.recommendationOutcomes ||= [];
+    this.state.financePlan ||= { items: [], horizonDays: 90, updatedAt: null };
     this.state.economics = {
       commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5,
       ...this.state.economics
@@ -169,6 +175,51 @@ export class JsonStore {
     this.state.meta.updatedAt = new Date().toISOString();
     await this.save();
     return structuredClone(product);
+  }
+
+  async recordDailySnapshot(snapshot) {
+    this.state.dailySnapshots ||= [];
+    const index = this.state.dailySnapshots.findIndex((item) => item.id === snapshot.id);
+    if (index >= 0) this.state.dailySnapshots[index] = snapshot;
+    else this.state.dailySnapshots.unshift(snapshot);
+    this.state.dailySnapshots = this.state.dailySnapshots.slice(0, 180);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(snapshot);
+  }
+
+  async addOperationItem(collection, item) {
+    this.state[collection] ||= [];
+    this.state[collection].unshift(item);
+    this.state[collection] = this.state[collection].slice(0, 500);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(item);
+  }
+
+  async updateOperationItem(collection, id, patch) {
+    const item = (this.state[collection] || []).find((entry) => String(entry.id) === String(id));
+    if (!item) return null;
+    Object.assign(item, patch, { updatedAt: new Date().toISOString() });
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(item);
+  }
+
+  async removeOperationItem(collection, id) {
+    const before = (this.state[collection] || []).length;
+    this.state[collection] = (this.state[collection] || []).filter((entry) => String(entry.id) !== String(id));
+    if (this.state[collection].length === before) return false;
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return true;
+  }
+
+  async updateFinancePlan(plan) {
+    this.state.financePlan = { ...this.state.financePlan, ...plan, updatedAt: new Date().toISOString() };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.financePlan);
   }
 
   async addExecution(execution) {

@@ -307,6 +307,10 @@ td { padding: 15px 16px; font-size: .77rem; border-top: 1px solid #edf0f5; white
 .inline-settings { display: flex; flex-wrap: wrap; gap: 12px; align-items: end; }
 .inline-settings label { color: var(--muted); font-size: .7rem; min-width: 130px; flex: 1; }
 .inline-settings input, .inline-settings select { display: block; width: 100%; height: 39px; margin-top: 5px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; background: var(--soft); color: var(--ink); }
+.operation-forms { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 10px; margin-top: 14px; }
+.operation-forms form { padding: 12px; border: 1px solid var(--line); border-radius: 12px; align-items: stretch; }
+.operation-forms strong { width: 100%; font-size: .78rem; }
+#operations-lists { display: grid; gap: 7px; margin-top: 14px; }
 .positive { color: var(--green); }
 .negative { color: var(--red); }
 .supply-list { display: grid; gap: 14px; }

@@ -16,6 +16,7 @@ import { calculateOpportunityScenario } from "./market-intelligence.mjs";
 import { importMarketRows } from "./market-importer.mjs";
 import { analyzeAgentWithAI, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
 import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
+import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = path.join(rootDir, "public");
@@ -45,6 +46,7 @@ function dashboardPayload() {
   const currentState = store.get();
   const analysis = analyzeState(currentState);
   const intelligence = buildIntelligence(currentState, analysis);
+  const operations = buildOperationsView(currentState, analysis);
   const agents = enrichAgents(buildAgentView(currentState, analysis), { analysis, ...intelligence });
   const activeUser = (currentState.users || []).find((user) => user.id === currentState.activeUserId) || currentState.users?.[0] || null;
   const activeDataModes = new Set((currentState.connections || []).filter((connection) => connection.enabled).map((connection) => connection.dataMode || "demo"));
@@ -59,6 +61,7 @@ function dashboardPayload() {
   return {
     ...analysis,
     ...intelligence,
+    operations,
     decisionMode: "advisory",
     decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
     connections: currentState.connections || [],
@@ -162,6 +165,7 @@ async function runSystemCycle(source = "manual", forceSync = true) {
     await store.runEnabledAgents();
     await store.addActivity({ type: "agents", status: "success", title: "Цифровая команда завершила анализ", detail: `${store.get().agents.filter((agent) => agent.enabled).length} агентов обновили заключения`, source });
   }
+  await store.recordDailySnapshot(buildDailySnapshot(store.get(), analyzeState(store.get())));
   const completedAt = new Date().toISOString();
   const nextBase = Math.min(automation.syncIntervalMinutes, automation.agentIntervalMinutes);
   await store.updateAutomation({
@@ -429,6 +433,60 @@ async function handleApi(request, response, pathname) {
       ]
     });
     await store.addActivity({ type: "market", status: "success", title: `Продуктовая гипотеза создана: ${opportunity.name}`, detail: `Ответственный: продуктовый аналитик · рейтинг ${opportunity.score}/100.` });
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/operations/snapshot") {
+    if (!requirePermission(response, "execute")) return;
+    const currentState = store.get();
+    await store.recordDailySnapshot(buildDailySnapshot(currentState, analyzeState(currentState)));
+    return sendJson(response, 200, dashboardPayload());
+  }
+  const operationCollections = {
+    competitors: "competitorTrackers", launches: "productLaunches", suppliers: "suppliers", compliance: "complianceDocuments"
+  };
+  const operationMatch = pathname.match(/^\/api\/operations\/(competitors|launches|suppliers|compliance)(?:\/([^/]+))?$/);
+  if (operationMatch) {
+    const [, resource, encodedId] = operationMatch;
+    const collection = operationCollections[resource];
+    const id = encodedId ? decodeURIComponent(encodedId) : null;
+    if (request.method === "GET") return sendJson(response, 200, { items: store.get()[collection] || [] });
+    if (!requirePermission(response, resource === "competitors" ? "manage_settings" : "approve")) return;
+    if (request.method === "POST" && !id) {
+      const body = await readJson(request);
+      const item = { id: randomUUID(), createdAt: new Date().toISOString(), updatedAt: new Date().toISOString(), enabled: true, ...body };
+      if (resource === "competitors" && !item.name && !item.url && !item.sku) return sendJson(response, 400, { error: "Для конкурента укажите название, ссылку или артикул." });
+      if (resource === "launches" && !item.name) return sendJson(response, 400, { error: "Для запуска укажите название товара." });
+      await store.addOperationItem(collection, item);
+      await store.addActivity({ type: "system", status: "success", title: `Добавлено: ${resource}`, detail: item.name || item.sku || item.title || item.id });
+      return sendJson(response, 201, dashboardPayload());
+    }
+    if (request.method === "PATCH" && id) {
+      const body = await readJson(request);
+      const item = await store.updateOperationItem(collection, id, body);
+      if (!item) return sendJson(response, 404, { error: "Запись не найдена." });
+      return sendJson(response, 200, dashboardPayload());
+    }
+    if (request.method === "DELETE" && id) {
+      const removed = await store.removeOperationItem(collection, id);
+      if (!removed) return sendJson(response, 404, { error: "Запись не найдена." });
+      return sendJson(response, 200, dashboardPayload());
+    }
+  }
+  if (request.method === "PATCH" && pathname === "/api/operations/finance-plan") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    const items = Array.isArray(body.items) ? body.items.map((item) => ({
+      id: item.id || randomUUID(), title: String(item.title || "Платёж"), dueDate: item.dueDate || null,
+      amount: Math.max(0, Number(item.amount) || 0), kind: item.kind || "expense", status: item.status || "planned", note: String(item.note || "")
+    })) : store.get().financePlan?.items || [];
+    await store.updateFinancePlan({ items, horizonDays: Math.min(365, Math.max(1, Number(body.horizonDays) || 90)) });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/operations/outcomes") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    if (!body.actionId) return sendJson(response, 400, { error: "Укажите actionId рекомендации." });
+    await store.addOperationItem("recommendationOutcomes", { id: randomUUID(), createdAt: new Date().toISOString(), status: "completed", ...body });
     return sendJson(response, 201, dashboardPayload());
   }
   if (request.method === "PATCH" && pathname === "/api/automation") {
