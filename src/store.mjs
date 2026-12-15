@@ -1,0 +1,453 @@
+import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import path from "node:path";
+import { createDemoState } from "./demo-data.mjs";
+import { ensureAgents } from "./agents.mjs";
+import { analyzeState } from "./analytics.mjs";
+import { defaultMarketProfile } from "./market-intelligence.mjs";
+
+function marketSourceMode(candidates = []) {
+  const modes = new Set(candidates.map((candidate) => candidate.sourceMode || "manual"));
+  if (!modes.size) return "empty";
+  if (modes.size > 1) return "mixed";
+  return [...modes][0];
+}
+
+function removeDemoMarketLayer(state) {
+  const candidates = state.marketResearch?.candidates || [];
+  const demoIds = new Set(candidates.filter((candidate) => candidate.sourceMode === "demo").map((candidate) => candidate.id));
+  if (!demoIds.size) return 0;
+  state.marketResearch.candidates = candidates.filter((candidate) => !demoIds.has(candidate.id));
+  state.marketResearch.sourceMode = marketSourceMode(state.marketResearch.candidates);
+  state.marketWatchlist = (state.marketWatchlist || []).filter((id) => !demoIds.has(id));
+  state.marketHypotheses = (state.marketHypotheses || []).filter((item) => !demoIds.has(item.candidateId));
+  state.workItems = (state.workItems || []).filter((item) => !demoIds.has(item.payload?.candidateId));
+  return demoIds.size;
+}
+
+export class JsonStore {
+  constructor(filePath) {
+    this.filePath = filePath;
+    this.state = null;
+  }
+
+  async init() {
+    await mkdir(path.dirname(this.filePath), { recursive: true });
+    try {
+      this.state = JSON.parse(await readFile(this.filePath, "utf8"));
+    } catch (error) {
+      if (error.code !== "ENOENT" && !(error instanceof SyntaxError)) throw error;
+      this.state = createDemoState();
+    }
+    this.state.connections ||= [];
+    this.state.connections = this.state.connections.map((connection) => ({
+      ...connection,
+      capabilityStatus: connection.capabilityStatus || Object.fromEntries((connection.capabilities || []).map((name) => [name, {
+        state: "ok", message: connection.dataMode === "api" ? "Доступ будет проверен при синхронизации" : connection.dataMode === "import" ? "Импортированные данные доступны" : "Демо-данные доступны", records: 0, updatedAt: connection.lastSyncAt || null
+      }]))
+    }));
+    this.state.activity ||= [];
+    this.state.changeJournal ||= [];
+    this.state.settings = { targetDrr: 14, minCtr: 2, maxReturnRate: 16, maxStockDays: 90, salesDropThreshold: 15, maxBasketPrice: 600, maxHomePageSharePercent: 35, minStockUnits: 10, excessStockDays: 60, ...this.state.settings };
+    this.state.competitorTrackers ||= [];
+    this.state.economics = {
+      commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5,
+      ...this.state.economics
+    };
+    this.state.executionPolicy = {
+      enabled: false, requireApproval: true, maxPriceChangePercent: 10, maxDailyAdSpend: 5000,
+      allowedOperations: ["create_supply_plan", "create_content_task", "create_diagnostic", "create_work_item", "pause_campaign"],
+      ...this.state.executionPolicy
+    };
+    this.state.executions ||= [];
+    this.state.workItems ||= [];
+    this.state.notifications = {
+      telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null,
+      lastUrgentSentAt: null, lastDailySentAt: null,
+      ...this.state.notifications
+    };
+    this.state.users ||= [{ id: "owner", name: "Владелец", role: "owner", active: true }];
+    this.state.activeUserId ||= this.state.users[0]?.id || "owner";
+    this.state.savedReports ||= [];
+    this.state.aiSettings = { model: "gpt-6.2-astra", provider: "auto", ...this.state.aiSettings };
+    this.state.marketResearch ||= createDemoState().marketResearch;
+    this.state.marketResearch.candidates ||= [];
+    this.state.marketResearch.candidates = this.state.marketResearch.candidates.map((candidate) => ({ history: [], observedAt: this.state.marketResearch.updatedAt, ...candidate }));
+    this.state.marketResearch.updatedAt ||= new Date().toISOString();
+    this.state.marketHypotheses ||= [];
+    this.state.marketProfile = { ...defaultMarketProfile, ...(this.state.marketProfile || {}) };
+    this.state.marketWatchlist ||= [];
+    const hasWorkingConnection = this.state.connections.some((connection) => connection.enabled && ["api", "import"].includes(connection.dataMode));
+    if (hasWorkingConnection) removeDemoMarketLayer(this.state);
+    this.state.automation ||= {
+      enabled: true,
+      syncIntervalMinutes: 60,
+      agentIntervalMinutes: 15,
+      externalActionsEnabled: false,
+      lastCycleAt: null,
+      lastSyncCycleAt: null,
+      lastAgentCycleAt: null,
+      nextCycleAt: null
+    };
+    this.state.automation = {
+      enabled: true, syncIntervalMinutes: 60, agentIntervalMinutes: 15,
+      externalActionsEnabled: false, lastCycleAt: null, lastSyncCycleAt: null, lastAgentCycleAt: null, nextCycleAt: null,
+      ...this.state.automation
+    };
+    this.state.products = (this.state.products || []).map((product) => ({ marketplace: product.marketplace || "wildberries", accountId: product.accountId || "legacy-wb", ...product }));
+    this.state.campaigns = (this.state.campaigns || []).map((campaign) => ({ marketplace: campaign.marketplace || "wildberries", accountId: campaign.accountId || "legacy-wb", ...campaign }));
+    ensureAgents(this.state);
+    await this.save();
+    return this.state;
+  }
+
+  get() {
+    return structuredClone(this.state);
+  }
+
+  async replace(nextState) {
+    this.state = ensureAgents(structuredClone(nextState));
+    this.state.meta = { ...this.state.meta, updatedAt: new Date().toISOString() };
+    await this.save();
+    return this.get();
+  }
+
+  async updateActionStatus(actionId, status) {
+    this.state.actionStatuses ||= {};
+    this.state.actionStatuses[actionId] = status;
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+  }
+
+  async updateAutomation(patch) {
+    this.state.automation = { ...this.state.automation, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.automation);
+  }
+
+  async updateSettings(patch) {
+    this.state.settings = { ...this.state.settings, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.settings);
+  }
+
+  async updateEconomics(patch) {
+    this.state.economics = { ...this.state.economics, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.economics);
+  }
+
+  async updateExecutionPolicy(patch) {
+    this.state.executionPolicy = { ...this.state.executionPolicy, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.executionPolicy);
+  }
+
+  async updateNotifications(patch) {
+    this.state.notifications = { ...this.state.notifications, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.notifications);
+  }
+
+  async updateAiSettings(patch) {
+    this.state.aiSettings = { ...this.state.aiSettings, ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.aiSettings);
+  }
+
+  async updateProduct(accountId, sku, patch) {
+    const product = this.state.products.find((item) => item.accountId === accountId && String(item.sku) === String(sku));
+    if (!product) return null;
+    Object.assign(product, patch);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(product);
+  }
+
+  async addExecution(execution) {
+    this.state.executions ||= [];
+    this.state.executions.unshift(execution);
+    this.state.executions = this.state.executions.slice(0, 200);
+    await this.save();
+    return structuredClone(execution);
+  }
+
+  async updateExecution(executionId, patch) {
+    const execution = this.state.executions.find((item) => item.id === executionId);
+    if (!execution) return null;
+    Object.assign(execution, patch);
+    await this.save();
+    return structuredClone(execution);
+  }
+
+  async addWorkItem(workItem) {
+    this.state.workItems ||= [];
+    this.state.workItems.unshift(workItem);
+    this.state.workItems = this.state.workItems.slice(0, 300);
+    await this.save();
+    return structuredClone(workItem);
+  }
+
+  async addMarketCandidate(candidate) {
+    this.state.marketResearch ||= { sourceMode: "manual", updatedAt: null, candidates: [] };
+    this.state.marketResearch.candidates ||= [];
+    removeDemoMarketLayer(this.state);
+    this.state.marketResearch.candidates.unshift(candidate);
+    this.state.marketResearch.updatedAt = new Date().toISOString();
+    this.state.meta.updatedAt = this.state.marketResearch.updatedAt;
+    this.state.marketResearch.sourceMode = marketSourceMode(this.state.marketResearch.candidates);
+    await this.save();
+    return structuredClone(candidate);
+  }
+
+  async importMarketCandidates(candidates) {
+    this.state.marketResearch ||= { sourceMode: "external-import", updatedAt: null, candidates: [] };
+    this.state.marketResearch.candidates ||= [];
+    const removedDemo = removeDemoMarketLayer(this.state);
+    let created = 0;
+    let updated = 0;
+    for (const candidate of candidates) {
+      const normalizedName = String(candidate.name || "").trim().toLowerCase();
+      const existing = this.state.marketResearch.candidates.find((item) => item.marketplace === candidate.marketplace && String(item.name || "").trim().toLowerCase() === normalizedName);
+      if (existing) {
+        existing.history ||= [];
+        existing.history.push({ observedAt: existing.observedAt || this.state.marketResearch.updatedAt, price: existing.price, monthlyDemandUnits: existing.monthlyDemandUnits, sellerCount: existing.sellerCount, medianReviews: existing.medianReviews });
+        existing.history = existing.history.slice(-30);
+        Object.assign(existing, candidate, { id: existing.id, history: existing.history });
+        updated += 1;
+      } else {
+        this.state.marketResearch.candidates.unshift(candidate);
+        created += 1;
+      }
+    }
+    this.state.marketResearch.sourceMode = marketSourceMode(this.state.marketResearch.candidates);
+    this.state.marketResearch.updatedAt = new Date().toISOString();
+    this.state.meta.updatedAt = this.state.marketResearch.updatedAt;
+    await this.save();
+    return { created, updated, total: candidates.length, removedDemo };
+  }
+
+  async removeMarketDemoCandidates() {
+    const removed = removeDemoMarketLayer(this.state);
+    if (removed) {
+      this.state.marketResearch.updatedAt = new Date().toISOString();
+      this.state.meta.updatedAt = this.state.marketResearch.updatedAt;
+      await this.save();
+    }
+    return removed;
+  }
+
+  async updateMarketProfile(patch) {
+    this.state.marketProfile = { ...defaultMarketProfile, ...(this.state.marketProfile || {}), ...patch };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.marketProfile);
+  }
+
+  async setMarketWatch(candidateId, watched) {
+    this.state.marketWatchlist ||= [];
+    this.state.marketWatchlist = this.state.marketWatchlist.filter((id) => id !== candidateId);
+    if (watched) this.state.marketWatchlist.unshift(candidateId);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.marketWatchlist);
+  }
+
+  async addMarketHypothesis(hypothesis) {
+    this.state.marketHypotheses ||= [];
+    const existing = this.state.marketHypotheses.find((item) => item.candidateId === hypothesis.candidateId && !["done", "cancelled"].includes(item.status));
+    if (existing) return structuredClone(existing);
+    this.state.marketHypotheses.unshift(hypothesis);
+    this.state.marketHypotheses = this.state.marketHypotheses.slice(0, 200);
+    await this.save();
+    return structuredClone(hypothesis);
+  }
+
+  async addUser(user) {
+    this.state.users.push(user);
+    await this.save();
+    return structuredClone(user);
+  }
+
+  async updateUser(userId, patch) {
+    const user = this.state.users.find((item) => item.id === userId);
+    if (!user) return null;
+    Object.assign(user, patch);
+    await this.save();
+    return structuredClone(user);
+  }
+
+  async setActiveUser(userId) {
+    if (!this.state.users.some((user) => user.id === userId && user.active !== false)) return false;
+    this.state.activeUserId = userId;
+    await this.save();
+    return true;
+  }
+
+  async addReport(report) {
+    this.state.savedReports ||= [];
+    this.state.savedReports.unshift(report);
+    this.state.savedReports = this.state.savedReports.slice(0, 90);
+    await this.save();
+    return structuredClone(report);
+  }
+
+  async addActivity(entry) {
+    this.state.activity ||= [];
+    this.state.activity.unshift({ id: entry.id || `${Date.now()}-${Math.random().toString(16).slice(2)}`, at: new Date().toISOString(), ...entry });
+    this.state.activity = this.state.activity.slice(0, 150);
+    await this.save();
+  }
+
+  async resetDemo() {
+    this.state = ensureAgents(createDemoState());
+    this.state.economics = { commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5 };
+    this.state.executionPolicy = { enabled: false, requireApproval: true, maxPriceChangePercent: 10, maxDailyAdSpend: 5000, allowedOperations: ["create_supply_plan", "create_content_task", "create_diagnostic", "create_work_item", "pause_campaign"] };
+    this.state.executions = [];
+    this.state.workItems = [];
+    this.state.notifications = { telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null, lastUrgentSentAt: null, lastDailySentAt: null };
+    this.state.users = [{ id: "owner", name: "Владелец", role: "owner", active: true }, { id: "analyst", name: "Аналитик", role: "analyst", active: true }, { id: "operator", name: "Оператор", role: "operator", active: true }];
+    this.state.activeUserId = "owner";
+    this.state.savedReports = [];
+    this.state.connections = this.state.connections.map((connection) => ({
+      ...connection,
+      capabilityStatus: Object.fromEntries((connection.capabilities || []).map((name) => [name, {
+        state: "ok", message: "Демо-данные доступны", records: 0, updatedAt: connection.lastSyncAt || null
+      }]))
+    }));
+    await this.save();
+    return this.get();
+  }
+
+  async updateAgent(agentId, patch) {
+    const agent = this.state.agents.find((item) => item.id === agentId);
+    if (!agent) return null;
+    Object.assign(agent, patch);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(agent);
+  }
+
+  async runEnabledAgents(agentId = null) {
+    const now = new Date().toISOString();
+    let matched = false;
+    for (const agent of this.state.agents) {
+      if ((agentId === null && agent.enabled) || agent.id === agentId) {
+        agent.lastRunAt = now;
+        agent.lastAutomationCount = 0;
+        matched = true;
+      }
+    }
+    if (matched) {
+      this.state.actionStatuses ||= {};
+      const analysis = analyzeState(this.state);
+      for (const agent of this.state.agents) {
+        const shouldRun = agent.enabled && agent.mode === "auto" && (agentId === null || agent.id === agentId);
+        if (!shouldRun) continue;
+        for (const action of analysis.actions) {
+          if (action.ownerAgentId === agent.id && action.status === "pending") {
+            this.state.actionStatuses[action.id] = "approved";
+            agent.lastAutomationCount += 1;
+          }
+        }
+      }
+      this.state.meta.updatedAt = now;
+      await this.save();
+    }
+    return matched;
+  }
+
+  async upsertConnection(connection) {
+    this.state.connections ||= [];
+    const index = this.state.connections.findIndex((item) => item.id === connection.id);
+    if (index >= 0) this.state.connections[index] = { ...this.state.connections[index], ...connection };
+    else this.state.connections.push(connection);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(connection);
+  }
+
+  async updateConnection(connectionId, patch) {
+    const connection = (this.state.connections || []).find((item) => item.id === connectionId);
+    if (!connection) return null;
+    Object.assign(connection, patch);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(connection);
+  }
+
+  async removeConnection(connectionId) {
+    const before = (this.state.connections || []).length;
+    const removedConnection = (this.state.connections || []).find((connection) => connection.id === connectionId);
+    this.state.connections = (this.state.connections || []).filter((connection) => connection.id !== connectionId);
+    this.state.products = (this.state.products || []).filter((product) => product.accountId !== connectionId);
+    this.state.campaigns = (this.state.campaigns || []).filter((campaign) => campaign.accountId !== connectionId);
+    if (this.state.connections.length === before) return false;
+    if (removedConnection?.dataMode === "demo" && this.state.connections.some((connection) => connection.enabled && ["api", "import"].includes(connection.dataMode))) removeDemoMarketLayer(this.state);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return true;
+  }
+
+  async replaceConnectionData(connectionId, data) {
+    const observedAt = data.syncedAt || new Date().toISOString();
+    const previousProducts = new Map((this.state.products || []).filter((product) => product.accountId === connectionId).map((product) => [String(product.sku), product]));
+    const previousCampaigns = new Map((this.state.campaigns || []).filter((campaign) => campaign.accountId === connectionId).map((campaign) => [String(campaign.id), campaign]));
+    const changes = [];
+    const record = (entityType, entityId, entityName, field, before, after, source = "marketplace-sync") => {
+      if (before === undefined || before === null || before === "" || String(before) === String(after)) return;
+      changes.push({ id: `${Date.now()}-${changes.length}`, at: observedAt, connectionId, entityType, entityId, entityName, field, before, after, source });
+    };
+    for (const product of data.products || []) {
+      const previous = previousProducts.get(String(product.sku));
+      if (!previous) continue;
+      record("product", product.sku, product.name, "price", previous.price, product.price);
+      record("product", product.sku, product.name, "name", previous.name, product.name);
+      record("product", product.sku, product.name, "photosCount", previous.content?.photosCount, product.content?.photosCount);
+      record("product", product.sku, product.name, "descriptionLength", previous.content?.descriptionLength, product.content?.descriptionLength);
+    }
+    for (const campaign of data.campaigns || []) {
+      const previous = previousCampaigns.get(String(campaign.id));
+      if (!previous) continue;
+      record("campaign", campaign.id, campaign.name, "status", previous.status, campaign.status);
+      record("campaign", campaign.id, campaign.name, "bid", previous.bid, campaign.bid);
+      record("campaign", campaign.id, campaign.name, "basketPrice", previous.basketPrice, campaign.basketPrice);
+    }
+    if (changes.length) {
+      this.state.changeJournal = [...changes.reverse(), ...(this.state.changeJournal || [])].slice(0, 500);
+      this.state.activity ||= [];
+      this.state.activity.unshift({ id: `changes-${Date.now()}`, at: observedAt, type: "execution", status: "warning", title: `Обнаружено изменений: ${changes.length}`, detail: "Цена, реклама или карточки изменились между синхронизациями; подробности сохранены в журнале изменений.", connectionId, source: "marketplace-sync" });
+      this.state.activity = this.state.activity.slice(0, 150);
+    }
+    this.state.products = [
+      ...(this.state.products || []).filter((product) => product.accountId !== connectionId),
+      ...(data.products || [])
+    ];
+    if (Array.isArray(data.campaigns)) {
+      this.state.campaigns = [
+        ...(this.state.campaigns || []).filter((campaign) => campaign.accountId !== connectionId),
+        ...data.campaigns
+      ];
+    }
+    const connection = (this.state.connections || []).find((item) => item.id === connectionId);
+    if (connection) {
+      connection.capabilityStatus = data.capabilityStatus || connection.capabilityStatus || {};
+      connection.finance = data.finance ?? connection.finance ?? null;
+      connection.communications = data.communications ?? connection.communications ?? null;
+      connection.lastSyncAt = observedAt;
+    }
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+  }
+
+  async save() {
+    const temporaryPath = `${this.filePath}.tmp`;
+    await writeFile(temporaryPath, JSON.stringify(this.state, null, 2), "utf8");
+    await rename(temporaryPath, this.filePath);
+  }
+}

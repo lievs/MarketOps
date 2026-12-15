@@ -1,0 +1,890 @@
+import http from "node:http";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { readFile } from "node:fs/promises";
+import { randomUUID } from "node:crypto";
+import { analyzeState } from "./analytics.mjs";
+import { buildAgentView } from "./agents.mjs";
+import { importProductRows } from "./importer.mjs";
+import { JsonStore } from "./store.mjs";
+import { CredentialVault } from "./vault.mjs";
+import { marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
+import { buildIntelligence, enrichAgents, ROLE_PERMISSIONS, userCan } from "./intelligence.mjs";
+import { executeAction, previewExecution, rollbackExecution } from "./executor.mjs";
+import { formatDailyBrief, sendTelegramBrief, testTelegram } from "./notifier.mjs";
+import { calculateOpportunityScenario } from "./market-intelligence.mjs";
+import { importMarketRows } from "./market-importer.mjs";
+import { analyzeAgentWithAI, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
+import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
+
+const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const publicDir = path.join(rootDir, "public");
+const store = new JsonStore(path.join(rootDir, "data", "state.json"));
+await store.init();
+const vault = new CredentialVault(path.join(rootDir, "data"));
+await vault.init();
+
+const port = Number(process.env.PORT) || 4173;
+const host = process.env.HOST || "127.0.0.1";
+const bodyLimit = 5 * 1024 * 1024;
+
+const contentTypes = {
+  ".html": "text/html; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8"
+};
+
+function sendJson(response, status, body) {
+  response.writeHead(status, { "Content-Type": contentTypes[".json"], "Cache-Control": "no-store" });
+  response.end(JSON.stringify(body));
+}
+
+function dashboardPayload() {
+  const currentState = store.get();
+  const analysis = analyzeState(currentState);
+  const intelligence = buildIntelligence(currentState, analysis);
+  const agents = enrichAgents(buildAgentView(currentState, analysis), { analysis, ...intelligence });
+  const activeUser = (currentState.users || []).find((user) => user.id === currentState.activeUserId) || currentState.users?.[0] || null;
+  const activeDataModes = new Set((currentState.connections || []).filter((connection) => connection.enabled).map((connection) => connection.dataMode || "demo"));
+  const dataMode = activeDataModes.has("api") && activeDataModes.size === 1 ? "live"
+    : activeDataModes.has("api") || activeDataModes.size > 1 ? "mixed"
+      : activeDataModes.has("import") ? "import" : "demo";
+  const apiConnected = Boolean(process.env.OPENAI_API_KEY || vault.get("integration-openai"));
+  const chatgpt = getChatGPTConnection(vault);
+  const preferredProvider = currentState.aiSettings?.provider === "chatgpt" && chatgpt?.sharing ? "chatgpt"
+    : currentState.aiSettings?.provider === "api" && apiConnected ? "api"
+      : chatgpt?.sharing ? "chatgpt" : apiConnected ? "api" : null;
+  return {
+    ...analysis,
+    ...intelligence,
+    connections: currentState.connections || [],
+    agents,
+    automation: currentState.automation,
+    activity: (currentState.activity || []).slice(0, 50),
+    economics: currentState.economics,
+    executionPolicy: currentState.executionPolicy,
+    executions: (currentState.executions || []).slice(0, 50),
+    changeJournal: (currentState.changeJournal || []).slice(0, 100),
+    workItems: (currentState.workItems || []).slice(0, 100),
+    notifications: currentState.notifications,
+    integrations: {
+      telegram: { connected: Boolean(currentState.notifications?.telegramEnabled), chatHint: currentState.notifications?.telegramChatHint || null },
+      openai: {
+        connected: Boolean(apiConnected || chatgpt?.sharing),
+        apiConnected,
+        apiSource: process.env.OPENAI_API_KEY ? "environment" : apiConnected ? "vault" : null,
+        chatgptConnected: Boolean(chatgpt?.sharing),
+        source: preferredProvider === "chatgpt" ? "chatgpt-plan" : process.env.OPENAI_API_KEY ? "environment" : apiConnected ? "vault" : null,
+        provider: preferredProvider,
+        model: process.env.OPENAI_MODEL || currentState.aiSettings?.model || chatgpt?.models?.[0]?.slug || DEFAULT_AI_MODEL,
+        account: chatgpt ? { email: chatgpt.email, name: chatgpt.name, sharing: chatgpt.sharing } : null,
+        models: chatgpt?.models || []
+      }
+    },
+    users: currentState.users || [],
+    activeUser,
+    permissions: activeUser ? ROLE_PERMISSIONS[activeUser.role] || [] : [],
+    savedReports: (currentState.savedReports || []).slice(0, 30),
+    dataMode
+  };
+}
+
+function requirePermission(response, permission) {
+  if (userCan(store.get(), permission)) return true;
+  sendJson(response, 403, { error: `У активной роли нет права «${permission}».` });
+  return false;
+}
+
+function moscowDateKey(date = new Date()) {
+  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
+}
+
+function moscowTime(date = new Date()) {
+  return new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
+}
+
+function dailyReportDue(notifications, now = new Date()) {
+  if (!notifications?.dailyReportEnabled) return false;
+  const target = /^\d{2}:\d{2}$/.test(notifications.dailyReportTime || "") ? notifications.dailyReportTime : "09:00";
+  const alreadySentToday = notifications.lastDailySentAt && moscowDateKey(new Date(notifications.lastDailySentAt)) === moscowDateKey(now);
+  return !alreadySentToday && moscowTime(now) >= target;
+}
+
+async function syncConnection(connection, source = "manual") {
+  const startedAt = Date.now();
+  if (!connection.enabled) throw new Error("Подключение отключено.");
+  if (connection.dataMode === "demo" || connection.dataMode === "import") {
+    await store.updateConnection(connection.id, { lastSyncAt: new Date().toISOString(), status: "connected", lastError: null });
+    await store.addActivity({ type: "sync", status: "success", title: `Обновлён ${connection.label}`, detail: `${connection.dataMode === "demo" ? "Демо" : "Импорт"}-источник проверен`, connectionId: connection.id, source, durationMs: Date.now() - startedAt });
+    return;
+  }
+  const credentials = vault.get(connection.id);
+  if (!credentials) throw new Error("Учётные данные подключения отсутствуют.");
+  try {
+    const verification = await testMarketplaceConnection(connection.marketplace, credentials);
+    const synced = await syncMarketplaceData(connection.marketplace, credentials, connection, store.get().products);
+    await store.replaceConnectionData(connection.id, synced);
+    const unavailable = Object.values(synced.capabilityStatus || {}).filter((item) => item.state !== "ok").length;
+    await store.updateConnection(connection.id, {
+      accountName: verification.accountName,
+      lastSyncAt: synced.syncedAt || new Date().toISOString(),
+      status: synced.warnings.length ? "partial" : "connected",
+      lastError: synced.warnings.join(" ") || null
+    });
+    await store.addActivity({
+      type: "sync", status: synced.warnings.length ? "warning" : "success", title: `Синхронизирован ${connection.label}`,
+      detail: `${synced.products.length} товаров · модулей с ограничениями: ${unavailable}`, connectionId: connection.id, source, durationMs: Date.now() - startedAt
+    });
+  } catch (error) {
+    await store.updateConnection(connection.id, { status: "error", lastError: error.message });
+    await store.addActivity({ type: "sync", status: "error", title: `Ошибка ${connection.label}`, detail: error.message, connectionId: connection.id, source, durationMs: Date.now() - startedAt });
+    throw error;
+  }
+}
+
+async function runSystemCycle(source = "manual", forceSync = true) {
+  const currentState = store.get();
+  const now = Date.now();
+  const automation = currentState.automation;
+  const syncDue = forceSync || !automation.lastSyncCycleAt || now - new Date(automation.lastSyncCycleAt).getTime() >= automation.syncIntervalMinutes * 60000;
+  const agentsDue = forceSync || !automation.lastAgentCycleAt || now - new Date(automation.lastAgentCycleAt).getTime() >= automation.agentIntervalMinutes * 60000;
+  const errors = [];
+  if (syncDue) {
+    for (const connection of currentState.connections.filter((item) => item.enabled)) {
+      try { await syncConnection(connection, source); } catch (error) { errors.push(`${connection.label}: ${error.message}`); }
+    }
+  }
+  if (agentsDue) {
+    await store.runEnabledAgents();
+    await store.addActivity({ type: "agents", status: "success", title: "Цифровая команда завершила анализ", detail: `${store.get().agents.filter((agent) => agent.enabled).length} агентов обновили заключения`, source });
+  }
+  const completedAt = new Date().toISOString();
+  const nextBase = Math.min(automation.syncIntervalMinutes, automation.agentIntervalMinutes);
+  await store.updateAutomation({
+    lastCycleAt: completedAt,
+    ...(syncDue ? { lastSyncCycleAt: completedAt } : {}),
+    ...(agentsDue ? { lastAgentCycleAt: completedAt } : {}),
+    nextCycleAt: new Date(Date.now() + nextBase * 60000).toISOString()
+  });
+  const notificationState = store.get();
+  const telegram = vault.get("integration-telegram");
+  const shouldNotifyUrgent = notificationState.notifications?.telegramEnabled && notificationState.notifications?.notifyUrgent && errors.length === 0;
+  const brief = telegram ? dashboardPayload().dailyBrief : null;
+  let dailySent = false;
+  if (telegram && notificationState.notifications?.telegramEnabled && dailyReportDue(notificationState.notifications)) {
+    try {
+      await sendTelegramBrief(telegram, brief);
+      const sentAt = new Date().toISOString();
+      await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
+      await store.addReport({ id: randomUUID(), generatedAt: brief.generatedAt, channel: "telegram-scheduled", title: brief.title });
+      await store.addActivity({ type: "notification", status: "success", title: "Плановый отчёт отправлен в Telegram", detail: `${brief.title} · ${notificationState.notifications.dailyReportTime} МСК`, source });
+      dailySent = true;
+    } catch (error) {
+      await store.addActivity({ type: "notification", status: "error", title: "Плановый Telegram-отчёт не доставлен", detail: error.message, source });
+    }
+  }
+  const lastUrgentSent = notificationState.notifications?.lastUrgentSentAt ? new Date(notificationState.notifications.lastUrgentSentAt).getTime() : 0;
+  if (!dailySent && telegram && shouldNotifyUrgent && Date.now() - lastUrgentSent >= 4 * 3600000) {
+    if (brief.decisions.length) {
+      try {
+        await sendTelegramBrief(telegram, brief);
+        const sentAt = new Date().toISOString();
+        await store.updateNotifications({ lastSentAt: sentAt, lastUrgentSentAt: sentAt });
+        await store.addActivity({ type: "notification", status: "success", title: "Срочное уведомление отправлено в Telegram", detail: brief.title, source });
+      } catch (error) {
+        await store.addActivity({ type: "notification", status: "error", title: "Telegram недоступен", detail: error.message, source });
+      }
+    }
+  }
+  return { errors };
+}
+
+async function readJson(request) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of request) {
+    size += chunk.length;
+    if (size > bodyLimit) throw new Error("Файл слишком большой. Лимит — 5 МБ.");
+    chunks.push(chunk);
+  }
+  if (!chunks.length) return {};
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+async function resolveAiAccess() {
+  const currentState = store.get();
+  const settings = currentState.aiSettings || {};
+  const storedApi = vault.get("integration-openai");
+  const apiKey = process.env.OPENAI_API_KEY || storedApi?.apiKey;
+  const chatgpt = getChatGPTConnection(vault);
+  const preferChatGPT = settings.provider === "chatgpt" || settings.provider === "auto" || !settings.provider;
+  if (preferChatGPT && chatgpt?.sharing) {
+    const access = await getChatGPTAccess(vault);
+    const available = access.models || [];
+    const configured = settings.model;
+    const model = available.some((item) => item.slug === configured) ? configured : available[0]?.slug;
+    if (!model) throw new Error("Для подключённого аккаунта ChatGPT нет доступных моделей.");
+    return { provider: "chatgpt", accessToken: access.accessToken, model, availableModels: available.map((item) => item.slug) };
+  }
+  if (apiKey) return { provider: "api", apiKey, model: process.env.OPENAI_MODEL || settings.model || DEFAULT_AI_MODEL };
+  if (chatgpt?.sharing) {
+    const access = await getChatGPTAccess(vault);
+    const model = access.models.some((item) => item.slug === settings.model) ? settings.model : access.models[0]?.slug;
+    if (!model) throw new Error("Для подключённого аккаунта ChatGPT нет доступных моделей.");
+    return { provider: "chatgpt", accessToken: access.accessToken, model, availableModels: access.models.map((item) => item.slug) };
+  }
+  throw new Error("Подключите подписку ChatGPT или API-ключ OpenAI в разделе «Автоматизация».");
+}
+
+async function prepareAgentAiAnalysis(agentId, dashboard, access) {
+  const storedAgent = store.get().agents.find((agent) => agent.id === agentId);
+  const agentView = dashboard.agents.find((agent) => agent.id === agentId);
+  if (!storedAgent || !agentView) throw new Error("Агент не найден.");
+  if (!storedAgent.enabled) throw new Error("Агент отключён.");
+  const session = {
+    id: storedAgent.aiSessionId || randomUUID(),
+    run: Number(storedAgent.aiRunCount || 0) + 1,
+    previousHeadline: storedAgent.aiAnalysis?.headline || null
+  };
+  const aiAnalysis = await analyzeAgentWithAI({ ...access, agent: agentView, dashboard, session });
+  return { agentId, agentView, aiAnalysis, session };
+}
+
+async function persistAgentAiAnalysis(result) {
+  await store.updateAgent(result.agentId, {
+    aiAnalysis: result.aiAnalysis,
+    lastAiRunAt: result.aiAnalysis.generatedAt,
+    aiSessionId: result.session.id,
+    aiRunCount: result.session.run
+  });
+  await store.addActivity({
+    type: "ai", status: "success", title: `ИИ-разбор: ${result.agentView.role}`,
+    detail: `${result.aiAnalysis.headline} · ${result.aiAnalysis.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · уверенность ${Math.round(result.aiAnalysis.confidence * 100)}%.`
+  });
+}
+
+async function handleApi(request, response, pathname) {
+  if (request.method === "GET" && pathname === "/api/health") {
+    return sendJson(response, 200, { status: "ok", service: "marketplace-operations-center" });
+  }
+  if (request.method === "GET" && pathname === "/api/dashboard") {
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/market/scenario") {
+    const body = await readJson(request);
+    const currentState = store.get();
+    const candidate = (currentState.marketResearch?.candidates || []).find((item) => item.id === String(body.candidateId || ""));
+    if (!candidate) return sendJson(response, 404, { error: "Рыночная гипотеза не найдена." });
+    return sendJson(response, 200, { scenario: calculateOpportunityScenario(candidate, body.overrides || {}, currentState.economics || {}) });
+  }
+  if (request.method === "POST" && pathname === "/api/market/discover") {
+    if (!requirePermission(response, "approve")) return;
+    const currentState = store.get();
+    const enabledConnections = (currentState.connections || []).filter((item) => item.enabled && ["api", "import"].includes(item.dataMode));
+    if (!enabledConnections.length || !(currentState.products || []).length) {
+      return sendJson(response, 400, { error: "Сначала подключите кабинет WB/Ozon и синхронизируйте ассортимент." });
+    }
+    let access;
+    try { access = await resolveAiAccess(); }
+    catch (error) { return sendJson(response, 400, { error: error.message }); }
+    const categories = new Map();
+    const products = [...(currentState.products || [])].sort((a, b) => Number(b.current?.revenue || 0) - Number(a.current?.revenue || 0));
+    for (const product of products) {
+      const category = String(product.content?.category || product.category || "Без категории").trim();
+      const entry = categories.get(category) || { name: category, products: 0, revenue: 0, sales: 0 };
+      entry.products += 1;
+      entry.revenue += Number(product.current?.revenue || 0);
+      entry.sales += Number(product.current?.sales || 0);
+      categories.set(category, entry);
+    }
+    const context = {
+      marketplaces: [...new Set(enabledConnections.map((item) => item.marketplace))],
+      businessProfile: { ...currentState.marketProfile },
+      assortment: {
+        totalProducts: products.length,
+        categories: [...categories.values()].sort((a, b) => b.revenue - a.revenue).slice(0, 12),
+        examples: products.slice(0, 20).map((item) => ({ marketplace: item.marketplace, name: item.name, category: item.content?.category || item.category || null, price: item.price, sales: item.current?.sales || 0 }))
+      },
+      economicsDefaults: currentState.economics || {}
+    };
+    const researchModel = access.provider === "chatgpt"
+      ? (["gpt-6.2-astra", "gpt-6-astra"].find((slug) => access.availableModels?.includes(slug)) || access.model)
+      : access.model;
+    let discovery;
+    try { discovery = await discoverMarketNichesWithAI({ ...access, model: researchModel, context, limit: 5 }); }
+    catch (error) {
+      await store.addActivity({ type: "market", status: "error", title: "Автопоиск ниш не выполнен", detail: error.message });
+      return sendJson(response, 502, { error: `Не удалось выполнить поиск ниш: ${error.message}` });
+    }
+    const observedAt = discovery.generatedAt;
+    const candidates = discovery.candidates.map((item) => ({
+      id: `market-${randomUUID()}`, marketplace: item.marketplace, name: String(item.name).trim(), category: String(item.category || "Без категории").trim(), keyword: String(item.keyword || item.name).trim(),
+      sourceMode: "ai-web-research", sourceType: "observed", priceSourceType: "observed", demandSourceType: "estimated",
+      confidence: item.confidence, monthlyDemandUnits: Math.max(1, Math.round(Number(item.monthlyDemandUnits) || 1)), demandGrowthPercent: Number(item.demandGrowthPercent) || 0,
+      price: Math.max(1, Math.round(Number(item.price) || 1)), unitCost: Math.max(0, Math.round(Number(item.unitCost) || 0)),
+      logisticsPerUnit: Math.max(0, Number(currentState.economics?.logisticsPerSale) || 0), attainableSharePercent: 1.5, targetDrr: 18,
+      commissionRate: Math.max(0, Number(currentState.economics?.commissionRate) || 18), returnRiskPercent: Math.max(0, Number(item.returnRiskPercent) || 0),
+      launchBudget: Math.max(0, Math.round(Number(item.launchBudget) || 0)), sellerCount: Math.max(0, Math.round(Number(item.sellerCount) || 0)),
+      medianReviews: Math.max(0, Math.round(Number(item.medianReviews) || 0)), topSellerSharePercent: Math.max(0, Number(item.topSellerSharePercent) || 0),
+      adDensityPercent: Math.max(0, Number(item.adDensityPercent) || 0), seasonality: "требует повторного среза", competitors: [], history: [],
+      rationale: String(item.rationale || ""), sources: item.sources, observedAt, researchModel: discovery.model, researchProvider: discovery.provider
+    }));
+    const result = await store.importMarketCandidates(candidates);
+    await store.addActivity({ type: "market", status: "success", title: "Автоматический поиск ниш завершён", detail: `${result.total} ниш по категориям кабинета · ${discovery.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · модель ${discovery.model}. Рыночные числа помечены как оценки.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/market/candidates") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    const marketplace = new Set(["wildberries", "ozon"]).has(body.marketplace) ? body.marketplace : null;
+    const name = String(body.name || "").trim();
+    const requiredNumbers = ["monthlyDemandUnits", "price", "unitCost"];
+    if (!marketplace || name.length < 3 || requiredNumbers.some((key) => !Number.isFinite(Number(body[key])) || Number(body[key]) <= 0)) {
+      return sendJson(response, 400, { error: "Укажите площадку, название, спрос, цену и себестоимость." });
+    }
+    const candidate = {
+      id: `market-${randomUUID()}`, marketplace, name, category: String(body.category || "Без категории").trim(),
+      keyword: String(body.keyword || name).trim(), sourceMode: "manual", sourceType: "observed", priceSourceType: "observed", demandSourceType: "estimated", confidence: 58,
+      monthlyDemandUnits: Math.max(1, Number(body.monthlyDemandUnits)), demandGrowthPercent: Number(body.demandGrowthPercent) || 0,
+      price: Math.max(1, Number(body.price)), unitCost: Math.max(0, Number(body.unitCost)), logisticsPerUnit: Math.max(0, Number(body.logisticsPerUnit) || Number(store.get().economics?.logisticsPerSale) || 0),
+      attainableSharePercent: Math.max(0.1, Number(body.attainableSharePercent) || 2), targetDrr: Math.max(0, Number(body.targetDrr) || 18),
+      commissionRate: Math.max(0, Number(body.commissionRate) || Number(store.get().economics?.commissionRate) || 18), returnRiskPercent: Math.max(0, Number(body.returnRiskPercent) || 8),
+      launchBudget: Math.max(0, Number(body.launchBudget) || 0), sellerCount: Math.max(0, Number(body.sellerCount) || 0),
+      medianReviews: Math.max(0, Number(body.medianReviews) || 0), topSellerSharePercent: Math.max(0, Number(body.topSellerSharePercent) || 0),
+      adDensityPercent: Math.max(0, Number(body.adDensityPercent) || 0), seasonality: String(body.seasonality || "не проверена"), competitors: []
+    };
+    await store.addMarketCandidate(candidate);
+    await store.addActivity({ type: "market", status: "success", title: `Добавлена ниша: ${candidate.name}`, detail: "Демонстрационный слой заменён рабочим наблюдением. Спрос и экономика остаются оценками до подтверждения источником." });
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/market/import") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    let candidates;
+    try { candidates = importMarketRows(body.rows); }
+    catch (error) { return sendJson(response, 400, { error: error.message }); }
+    const result = await store.importMarketCandidates(candidates);
+    await store.addActivity({ type: "market", status: "success", title: "Рыночные наблюдения импортированы", detail: `Новых: ${result.created}; обновлено: ${result.updated}; демо удалено: ${result.removedDemo}; всего строк: ${result.total}.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "DELETE" && pathname === "/api/market/demo") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const removed = await store.removeMarketDemoCandidates();
+    await store.addActivity({ type: "market", status: "success", title: "Демонстрационные наблюдения очищены", detail: `Удалено демо-ниш: ${removed}. Рабочие и ручные наблюдения сохранены.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/market/profile") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const patch = {};
+    if (["conservative", "balanced", "aggressive"].includes(body.strategy)) patch.strategy = body.strategy;
+    for (const key of ["availableBudget", "targetMarginPercent", "maxUnitCost", "maxReturnRiskPercent", "maxLaunchBudget"]) {
+      if (Number.isFinite(Number(body[key]))) patch[key] = Math.max(0, Number(body[key]));
+    }
+    if (Array.isArray(body.marketplaces)) {
+      patch.marketplaces = [...new Set(body.marketplaces.filter((item) => ["wildberries", "ozon"].includes(item)))];
+      if (!patch.marketplaces.length) return sendJson(response, 400, { error: "Выберите хотя бы одну площадку." });
+    }
+    await store.updateMarketProfile(patch);
+    await store.addActivity({ type: "market", status: "success", title: "Профиль рыночного радара обновлён", detail: "Ограничения бюджета, маржи и риска применены ко всем нишам." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname.startsWith("/api/market/opportunities/") && pathname.endsWith("/watch")) {
+    if (!requirePermission(response, "approve")) return;
+    const candidateId = decodeURIComponent(pathname.slice("/api/market/opportunities/".length, -"/watch".length));
+    const currentState = store.get();
+    const candidate = (currentState.marketResearch?.candidates || []).find((item) => item.id === candidateId);
+    if (!candidate) return sendJson(response, 404, { error: "Рыночная гипотеза не найдена." });
+    const body = await readJson(request);
+    await store.setMarketWatch(candidateId, Boolean(body.watched));
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname.startsWith("/api/market/opportunities/") && pathname.endsWith("/launch")) {
+    if (!requirePermission(response, "approve")) return;
+    const candidateId = decodeURIComponent(pathname.slice("/api/market/opportunities/".length, -"/launch".length));
+    const currentState = store.get();
+    const opportunity = dashboardPayload().marketRadar.opportunities.find((item) => item.id === candidateId);
+    if (!opportunity) return sendJson(response, 404, { error: "Рыночная гипотеза не найдена." });
+    if ((currentState.marketHypotheses || []).some((item) => item.candidateId === candidateId && !["done", "cancelled"].includes(item.status))) {
+      return sendJson(response, 409, { error: "Гипотеза уже передана продуктовому аналитику." });
+    }
+    const hypothesis = {
+      id: randomUUID(), candidateId, name: opportunity.name, marketplace: opportunity.marketplace, status: "validation",
+      ownerAgentId: "product-analyst", createdAt: new Date().toISOString(), score: opportunity.score, scenario: opportunity.scenario
+    };
+    await store.addMarketHypothesis(hypothesis);
+    await store.addWorkItem({
+      id: randomUUID(), marketHypothesisId: hypothesis.id, title: `Проверить запуск: ${opportunity.name}`, ownerAgentId: "product-analyst",
+      status: "open", createdAt: new Date().toISOString(), payload: { candidateId, score: opportunity.score, scenario: opportunity.scenario },
+      steps: [
+        "Подтвердить источник спроса, цены и динамику минимум на двух срезах.",
+        "Проверить 20 ведущих карточек, концентрацию продаж, отзывы и рекламную плотность.",
+        "Получить предложения поставщиков и пересчитать три сценария экономики.",
+        "Зафиксировать тестовую партию, бюджет, целевые метрики и стоп-критерии.",
+        "После теста сравнить прогноз с фактом и принять решение о масштабировании."
+      ]
+    });
+    await store.addActivity({ type: "market", status: "success", title: `Продуктовая гипотеза создана: ${opportunity.name}`, detail: `Ответственный: продуктовый аналитик · рейтинг ${opportunity.score}/100.` });
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/automation") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const patch = {};
+    if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+    if (Number.isFinite(Number(body.syncIntervalMinutes))) patch.syncIntervalMinutes = Math.min(1440, Math.max(15, Number(body.syncIntervalMinutes)));
+    if (Number.isFinite(Number(body.agentIntervalMinutes))) patch.agentIntervalMinutes = Math.min(1440, Math.max(5, Number(body.agentIntervalMinutes)));
+    if (typeof body.externalActionsEnabled === "boolean") patch.externalActionsEnabled = body.externalActionsEnabled;
+    if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых настроек." });
+    await store.updateAutomation(patch);
+    await store.addActivity({ type: "system", status: "success", title: "Настройки автоматизации обновлены", detail: `Синхронизация: ${store.get().automation.syncIntervalMinutes} мин., агенты: ${store.get().automation.agentIntervalMinutes} мин.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/settings/control-limits") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const patch = {};
+    const ranges = {
+      targetDrr: [0, 100], maxBasketPrice: [0, 100000], maxHomePageSharePercent: [0, 100],
+      minStockUnits: [0, 1000000], excessStockDays: [1, 3650]
+    };
+    for (const [key, [minimum, maximum]] of Object.entries(ranges)) {
+      if (Number.isFinite(Number(body[key]))) patch[key] = Math.min(maximum, Math.max(minimum, Number(body[key])));
+    }
+    await store.updateSettings(patch);
+    await store.addActivity({ type: "system", status: "success", title: "Лимиты контролёра обновлены", detail: `ДРР ≤ ${store.get().settings.targetDrr}%; цена корзины ≤ ${store.get().settings.maxBasketPrice} ₽; доля главной ≤ ${store.get().settings.maxHomePageSharePercent}%; минимальный остаток ${store.get().settings.minStockUnits} шт.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/integrations/openai") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const suppliedApiKey = String(body.apiKey || "").trim();
+    const apiKey = suppliedApiKey || process.env.OPENAI_API_KEY || vault.get("integration-openai")?.apiKey;
+    const model = String(body.model || DEFAULT_AI_MODEL).trim();
+    if (!apiKey) return sendJson(response, 400, { error: "Укажите секретный API-ключ OpenAI." });
+    if (!model || model.length > 100) return sendJson(response, 400, { error: "Укажите корректное название модели." });
+    try { await testOpenAI({ apiKey, model }); }
+    catch (error) { return sendJson(response, 400, { error: `OpenAI не подключён: ${error.message}` }); }
+    if (suppliedApiKey) await vault.set("integration-openai", { apiKey: suppliedApiKey });
+    await store.updateAiSettings({ model, provider: "api" });
+    await store.addActivity({ type: "ai", status: "success", title: "OpenAI подключён", detail: `ИИ-анализ агентов готов · модель ${model}.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "DELETE" && pathname === "/api/integrations/openai") {
+    if (!requirePermission(response, "manage_settings")) return;
+    if (process.env.OPENAI_API_KEY) return sendJson(response, 409, { error: "Ключ задан переменной OPENAI_API_KEY. Удалите её в окружении сервера и перезапустите приложение." });
+    await vault.delete("integration-openai");
+    await store.addActivity({ type: "ai", status: "success", title: "OpenAI отключён", detail: "Сохранённые ИИ-разборы оставлены в истории агентов." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/integrations/chatgpt/start") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const result = await startChatGPTSignIn({ vault, redirectUri: `http://127.0.0.1:${port}/auth/callback` });
+    return sendJson(response, 200, result);
+  }
+  if (request.method === "DELETE" && pathname === "/api/integrations/chatgpt") {
+    if (!requirePermission(response, "manage_settings")) return;
+    await disconnectChatGPT(vault);
+    await store.updateAiSettings({ provider: vault.get("integration-openai") || process.env.OPENAI_API_KEY ? "api" : "auto" });
+    await store.addActivity({ type: "ai", status: "success", title: "ChatGPT отключён", detail: "Сохранённые разборы агентов оставлены в кабинете." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/integrations/ai-settings") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const provider = new Set(["auto", "api", "chatgpt"]).has(body.provider) ? body.provider : store.get().aiSettings?.provider || "auto";
+    const model = String(body.model || store.get().aiSettings?.model || DEFAULT_AI_MODEL).trim();
+    if (!model || model.length > 100) return sendJson(response, 400, { error: "Укажите корректную модель." });
+    await store.updateAiSettings({ provider, model });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/system/run") {
+    if (!requirePermission(response, "execute")) return;
+    const result = await runSystemCycle("manual", true);
+    return sendJson(response, result.errors.length ? 207 : 200, { ...dashboardPayload(), cycleErrors: result.errors });
+  }
+  if (request.method === "PATCH" && pathname === "/api/economics") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const keys = ["commissionRate", "logisticsPerSale", "storagePerUnit", "taxRate", "otherCostRate"];
+    const patch = Object.fromEntries(keys.filter((key) => Number.isFinite(Number(body[key]))).map((key) => [key, Math.max(0, Number(body[key]))]));
+    if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых параметров экономики." });
+    await store.updateEconomics(patch);
+    await store.addActivity({ type: "system", status: "success", title: "Модель экономики обновлена", detail: "Пересчитаны прибыль и маржинальность по товарам." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/execution-policy") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const patch = {};
+    if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+    if (typeof body.requireApproval === "boolean") patch.requireApproval = body.requireApproval;
+    if (Number.isFinite(Number(body.maxPriceChangePercent))) patch.maxPriceChangePercent = Math.min(50, Math.max(1, Number(body.maxPriceChangePercent)));
+    if (Number.isFinite(Number(body.maxDailyAdSpend))) patch.maxDailyAdSpend = Math.max(0, Number(body.maxDailyAdSpend));
+    await store.updateExecutionPolicy(patch);
+    await store.addActivity({ type: "execution", status: "success", title: "Политика исполнения обновлена", detail: patch.enabled ? "Внешние операции разрешены в заданных лимитах." : "Внешние операции отключены." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname.startsWith("/api/products/")) {
+    if (!requirePermission(response, "manage_settings")) return;
+    const [accountId, sku] = pathname.slice("/api/products/".length).split("/").map(decodeURIComponent);
+    const body = await readJson(request);
+    const allowed = ["cost", "commissionRate", "logisticsCost", "storageCost", "taxRate", "otherCostRate", "leadTimeDays", "safetyStockDays"];
+    const patch = Object.fromEntries(allowed.filter((key) => Number.isFinite(Number(body[key]))).map((key) => [key, Math.max(0, Number(body[key]))]));
+    const product = await store.updateProduct(accountId, sku, patch);
+    if (!product) return sendJson(response, 404, { error: "Товар не найден." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/integrations/telegram") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const credentials = { token: String(body.token || "").trim(), chatId: String(body.chatId || "").trim() };
+    try { await testTelegram(credentials); }
+    catch (error) { return sendJson(response, 400, { error: `Telegram не подключён: ${error.message}` }); }
+    await vault.set("integration-telegram", credentials);
+    await store.updateNotifications({ telegramEnabled: true, telegramChatHint: credentials.chatId.length > 4 ? `…${credentials.chatId.slice(-4)}` : credentials.chatId, notifyUrgent: body.notifyUrgent !== false, dailyReportEnabled: Boolean(body.dailyReportEnabled), dailyReportTime: body.dailyReportTime || "09:00" });
+    await store.addActivity({ type: "notification", status: "success", title: "Telegram подключён", detail: "Тестовое сообщение доставлено." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "DELETE" && pathname === "/api/integrations/telegram") {
+    if (!requirePermission(response, "manage_settings")) return;
+    await vault.delete("integration-telegram");
+    await store.updateNotifications({ telegramEnabled: false, telegramChatHint: null });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/reports/daily/send") {
+    if (!requirePermission(response, "approve")) return;
+    const credentials = vault.get("integration-telegram");
+    if (!credentials) return sendJson(response, 409, { error: "Сначала подключите Telegram." });
+    const brief = dashboardPayload().dailyBrief;
+    try { await sendTelegramBrief(credentials, brief); }
+    catch (error) { return sendJson(response, 502, { error: error.message }); }
+    const sentAt = new Date().toISOString();
+    await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
+    await store.addReport({ id: randomUUID(), generatedAt: brief.generatedAt, channel: "telegram", title: brief.title });
+    await store.addActivity({ type: "notification", status: "success", title: "Ежедневный отчёт отправлен", detail: brief.title, source: "manual" });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "GET" && pathname === "/api/reports/daily.txt") {
+    const text = formatDailyBrief(dashboardPayload().dailyBrief);
+    response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": "attachment; filename=marketops-daily-report.txt" });
+    response.end(text);
+    return;
+  }
+  if (request.method === "POST" && pathname === "/api/users") {
+    if (!requirePermission(response, "manage_users")) return;
+    const body = await readJson(request);
+    const role = String(body.role || "viewer");
+    if (!ROLE_PERMISSIONS[role]) return sendJson(response, 400, { error: "Неизвестная роль." });
+    const user = await store.addUser({ id: randomUUID(), name: String(body.name || "Новый пользователь").trim(), role, active: true });
+    await store.addActivity({ type: "security", status: "success", title: "Добавлен пользователь", detail: `${user.name} · ${role}` });
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/users/active") {
+    const body = await readJson(request);
+    const changed = await store.setActiveUser(String(body.userId || ""));
+    if (!changed) return sendJson(response, 404, { error: "Активный пользователь не найден." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname.startsWith("/api/users/")) {
+    if (!requirePermission(response, "manage_users")) return;
+    const userId = decodeURIComponent(pathname.slice("/api/users/".length));
+    const body = await readJson(request);
+    const patch = {};
+    if (body.role && ROLE_PERMISSIONS[body.role]) patch.role = body.role;
+    if (typeof body.active === "boolean") patch.active = body.active;
+    if (body.name) patch.name = String(body.name).trim();
+    const user = await store.updateUser(userId, patch);
+    if (!user) return sendJson(response, 404, { error: "Пользователь не найден." });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/import/products") {
+    if (!requirePermission(response, "manage_connections")) return;
+    const body = await readJson(request);
+    const nextState = importProductRows(body.rows, store.get(), {
+      marketplace: body.marketplace,
+      accountId: body.accountId,
+      label: body.label
+    });
+    await store.replace(nextState);
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/demo/reset") {
+    if (!requirePermission(response, "manage_settings")) return;
+    await store.resetDemo();
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/agents/run") {
+    if (!requirePermission(response, "execute")) return;
+    await store.runEnabledAgents();
+    await store.addActivity({ type: "agents", status: "success", title: "Агенты запущены вручную", detail: "Все активные агенты обновили текущие заключения.", source: "manual" });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/agents/ai/run") {
+    if (!requirePermission(response, "execute")) return;
+    let access;
+    try { access = await resolveAiAccess(); }
+    catch (error) { return sendJson(response, 409, { error: error.message }); }
+    const snapshot = dashboardPayload();
+    const agentIds = store.get().agents.filter((agent) => agent.enabled).map((agent) => agent.id);
+    const failures = [];
+    let completed = 0;
+    for (let index = 0; index < agentIds.length; index += 3) {
+      const batch = agentIds.slice(index, index + 3);
+      const results = await Promise.allSettled(batch.map((agentId) => prepareAgentAiAnalysis(agentId, snapshot, access)));
+      for (let offset = 0; offset < results.length; offset += 1) {
+        const result = results[offset];
+        const agentId = batch[offset];
+        if (result.status === "fulfilled") {
+          await persistAgentAiAnalysis(result.value);
+          completed += 1;
+        } else {
+          const agentView = snapshot.agents.find((agent) => agent.id === agentId);
+          failures.push({ agentId, role: agentView?.role || agentId, error: result.reason?.message || "Неизвестная ошибка" });
+          await store.addActivity({ type: "ai", status: "error", title: `Ошибка ИИ-разбора: ${agentView?.role || agentId}`, detail: result.reason?.message || "Неизвестная ошибка" });
+        }
+      }
+    }
+    await store.addActivity({ type: "ai", status: failures.length ? "warning" : "success", title: "Цифровая команда завершила ИИ-анализ", detail: `Готово: ${completed} из ${agentIds.length}${failures.length ? ` · ошибок: ${failures.length}` : ""}.` });
+    return sendJson(response, failures.length ? 207 : 200, { ...dashboardPayload(), aiBatch: { requested: agentIds.length, completed, failures } });
+  }
+  if (pathname.startsWith("/api/agents/")) {
+    const remainder = pathname.slice("/api/agents/".length);
+    const [encodedId, operation] = remainder.split("/");
+    const agentId = decodeURIComponent(encodedId);
+    const currentAgent = store.get().agents.find((agent) => agent.id === agentId);
+    if (!currentAgent) return sendJson(response, 404, { error: "Агент не найден." });
+    if (request.method === "POST" && operation === "ai") {
+      if (!requirePermission(response, "execute")) return;
+      if (!currentAgent.enabled) return sendJson(response, 409, { error: "Сначала подключите агента." });
+      const dashboard = dashboardPayload();
+      const agentView = dashboard.agents.find((agent) => agent.id === agentId);
+      try {
+        const access = await resolveAiAccess();
+        const result = await prepareAgentAiAnalysis(agentId, dashboard, access);
+        await persistAgentAiAnalysis(result);
+        return sendJson(response, 200, dashboardPayload());
+      } catch (error) {
+        await store.addActivity({ type: "ai", status: "error", title: `Ошибка ИИ-разбора: ${agentView.role}`, detail: error.message });
+        return sendJson(response, 502, { error: `ИИ-анализ не выполнен: ${error.message}` });
+      }
+    }
+    if (request.method === "POST" && operation === "run") {
+      if (!requirePermission(response, "execute")) return;
+      await store.runEnabledAgents(agentId);
+      return sendJson(response, 200, dashboardPayload());
+    }
+    if (request.method === "PATCH" && !operation) {
+      if (!requirePermission(response, "manage_settings")) return;
+      const body = await readJson(request);
+      const patch = {};
+      if (typeof body.enabled === "boolean") patch.enabled = body.enabled;
+      if (body.mode && new Set(["monitor", "approval", "auto"]).has(body.mode)) patch.mode = body.mode;
+      if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых изменений агента." });
+      if (patch.enabled === true) patch.lastRunAt = new Date().toISOString();
+      await store.updateAgent(agentId, patch);
+      return sendJson(response, 200, dashboardPayload());
+    }
+  }
+  if (request.method === "POST" && pathname === "/api/connections") {
+    if (!requirePermission(response, "manage_connections")) return;
+    const body = await readJson(request);
+    const marketplace = body.marketplace;
+    const credentials = marketplace === "ozon"
+      ? {
+          clientId: String(body.clientId || "").trim(), apiKey: String(body.apiKey || "").trim(),
+          performanceClientId: String(body.performanceClientId || "").trim(),
+          performanceClientSecret: String(body.performanceClientSecret || "").trim()
+        }
+      : { token: String(body.token || "").trim() };
+    let verification;
+    try { verification = await testMarketplaceConnection(marketplace, credentials); }
+    catch (error) { return sendJson(response, 400, { error: `Подключение не подтверждено: ${error.message}` }); }
+    const id = `${marketplace}-${randomUUID()}`;
+    await vault.set(id, credentials);
+    await store.upsertConnection({
+      id,
+      marketplace,
+      label: String(body.label || "").trim() || verification.accountName || marketplaceLabel(marketplace),
+      accountName: verification.accountName,
+      externalId: verification.externalId,
+      enabled: true,
+      status: "connected",
+      dataMode: "api",
+      lastSyncAt: new Date().toISOString(),
+      lastError: null,
+      capabilities: verification.capabilities || []
+    });
+    try {
+      const connection = store.get().connections.find((item) => item.id === id);
+      await syncConnection(connection, "connection");
+    } catch (error) {
+      await store.updateConnection(id, { status: "partial", lastError: `Ключ проверен, но каталог пока не загружен: ${error.message}` });
+    }
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (pathname.startsWith("/api/connections/")) {
+    const remainder = pathname.slice("/api/connections/".length);
+    const parts = remainder.split("/");
+    const connectionId = decodeURIComponent(parts[0]);
+    const operation = parts[1];
+    const connection = (store.get().connections || []).find((item) => item.id === connectionId);
+    if (!connection) return sendJson(response, 404, { error: "Подключение не найдено." });
+    if (request.method === "PATCH" && !operation) {
+      if (!requirePermission(response, "manage_connections")) return;
+      const body = await readJson(request);
+      if (typeof body.enabled !== "boolean") return sendJson(response, 400, { error: "Укажите состояние подключения." });
+      await store.updateConnection(connectionId, { enabled: body.enabled, status: body.enabled ? "connected" : "disabled" });
+      return sendJson(response, 200, dashboardPayload());
+    }
+    if (request.method === "POST" && operation === "sync") {
+      if (!requirePermission(response, "manage_connections")) return;
+      if (!connection.enabled) return sendJson(response, 409, { error: "Сначала включите подключение." });
+      try {
+        await syncConnection(connection, "manual");
+        await store.runEnabledAgents();
+        return sendJson(response, 200, dashboardPayload());
+      } catch (error) {
+        return sendJson(response, 502, { error: `Ошибка синхронизации: ${error.message}` });
+      }
+    }
+    if (request.method === "DELETE" && !operation) {
+      if (!requirePermission(response, "manage_connections")) return;
+      if (connection.dataMode === "api") await vault.delete(connectionId);
+      await store.removeConnection(connectionId);
+      return sendJson(response, 200, dashboardPayload());
+    }
+  }
+  if (pathname.startsWith("/api/actions/") && request.method === "POST") {
+    const [encodedActionId, operation] = pathname.slice("/api/actions/".length).split("/");
+    const actionId = decodeURIComponent(encodedActionId);
+    const currentState = store.get();
+    const action = analyzeState(currentState).actions.find((item) => item.id === actionId);
+    if (!action) return sendJson(response, 404, { error: "Действие не найдено." });
+    const connection = (currentState.connections || []).find((item) => item.id === action.accountId) || null;
+    if (operation === "preview") {
+      return sendJson(response, 200, { preview: previewExecution(action, connection, currentState.executionPolicy) });
+    }
+    if (operation === "execute") {
+      if (!requirePermission(response, "execute")) return;
+      if (currentState.executionPolicy.requireApproval && action.status !== "approved") return sendJson(response, 409, { error: "Сначала согласуйте действие." });
+      const credentials = connection?.dataMode === "api" ? vault.get(connection.id) : null;
+      let result;
+      try { result = await executeAction({ action, connection, credentials, policy: currentState.executionPolicy }); }
+      catch (error) { return sendJson(response, 409, { error: error.message, preview: previewExecution(action, connection, currentState.executionPolicy) }); }
+      const execution = {
+        id: randomUUID(), actionId: action.id, title: action.title, marketplace: action.marketplace, connectionId: action.accountId,
+        operation: action.operation, status: "completed", executedAt: new Date().toISOString(), executedBy: currentState.activeUserId,
+        result: result.result, rollback: result.rollback, rolledBackAt: null
+      };
+      await store.addExecution(execution);
+      if (result.result?.type === "work_item") {
+        await store.addWorkItem({ id: randomUUID(), actionId: action.id, title: action.title, ownerAgentId: action.ownerAgentId, status: "open", createdAt: new Date().toISOString(), steps: action.steps, payload: action.operation?.payload || {} });
+      }
+      await store.updateActionStatus(action.id, "done");
+      const simulated = result.result?.type === "simulated_external";
+      await store.addActivity({ type: "execution", status: simulated ? "warning" : "success", title: `${simulated ? "Смоделировано" : "Выполнено"}: ${action.title}`, detail: simulated ? "Демо-подключение: внешнее действие не отправлялось на маркетплейс." : action.operation?.scope === "external" ? "Операция применена через API и записана в журнал." : "Создана внутренняя рабочая задача.", source: "manual" });
+      return sendJson(response, 200, dashboardPayload());
+    }
+  }
+  if (pathname.startsWith("/api/executions/") && request.method === "POST") {
+    const [encodedExecutionId, operation] = pathname.slice("/api/executions/".length).split("/");
+    if (operation !== "rollback") return sendJson(response, 404, { error: "Операция не найдена." });
+    if (!requirePermission(response, "execute")) return;
+    const executionId = decodeURIComponent(encodedExecutionId);
+    const currentState = store.get();
+    const execution = (currentState.executions || []).find((item) => item.id === executionId);
+    if (!execution) return sendJson(response, 404, { error: "Запись исполнения не найдена." });
+    if (execution.rolledBackAt) return sendJson(response, 409, { error: "Операция уже отменена." });
+    const credentials = execution.connectionId ? vault.get(execution.connectionId) : null;
+    try {
+      const result = await rollbackExecution({ execution, credentials });
+      await store.updateExecution(executionId, { status: "rolled_back", rolledBackAt: new Date().toISOString(), rollbackResult: result });
+      await store.updateActionStatus(execution.actionId, "approved");
+      await store.addActivity({ type: "execution", status: "warning", title: `Откат: ${execution.title}`, detail: "Предыдущее внешнее состояние восстановлено." });
+      return sendJson(response, 200, dashboardPayload());
+    } catch (error) { return sendJson(response, 409, { error: error.message }); }
+  }
+  if (request.method === "PATCH" && pathname.startsWith("/api/actions/")) {
+    const actionId = decodeURIComponent(pathname.slice("/api/actions/".length));
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    if (!new Set(["pending", "approved", "done"]).has(body.status)) {
+      return sendJson(response, 400, { error: "Недопустимый статус действия." });
+    }
+    const current = analyzeState(store.get());
+    if (!current.actions.some((action) => action.id === actionId)) {
+      return sendJson(response, 404, { error: "Действие не найдено." });
+    }
+    await store.updateActionStatus(actionId, body.status);
+    return sendJson(response, 200, dashboardPayload());
+  }
+  return sendJson(response, 404, { error: "API endpoint не найден." });
+}
+
+async function serveStatic(response, pathname) {
+  const requested = pathname === "/" ? "index.html" : pathname.slice(1);
+  const filePath = path.resolve(publicDir, requested);
+  if (!filePath.startsWith(`${publicDir}${path.sep}`) && filePath !== path.join(publicDir, "index.html")) {
+    return sendJson(response, 403, { error: "Доступ запрещён." });
+  }
+  try {
+    const file = await readFile(filePath);
+    response.writeHead(200, { "Content-Type": contentTypes[path.extname(filePath)] || "application/octet-stream" });
+    response.end(file);
+  } catch (error) {
+    if (error.code === "ENOENT") return sendJson(response, 404, { error: "Файл не найден." });
+    throw error;
+  }
+}
+
+async function handleChatGPTCallback(response, url) {
+  let ok = false;
+  let message;
+  try {
+    const connection = await completeChatGPTSignIn({ vault, query: url.searchParams });
+    const selectedModel = connection.models?.[0]?.slug || store.get().aiSettings?.model || DEFAULT_AI_MODEL;
+    await store.updateAiSettings({ provider: "chatgpt", model: selectedModel });
+    await store.addActivity({ type: "ai", status: "success", title: "Подписка ChatGPT подключена", detail: `${connection.email || "Аккаунт OpenAI"} · доступно моделей: ${connection.models?.length || 0}.` });
+    ok = true;
+    message = "ChatGPT подключён. Вернитесь в кабинет — агенты готовы к работе.";
+  } catch (error) {
+    message = `Не удалось подключить ChatGPT: ${error.message}`;
+  }
+  const payload = JSON.stringify({ type: "chatgpt-auth", ok, message }).replace(/</g, "\\u003c");
+  const html = `<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width"><title>Подключение ChatGPT</title><style>body{font-family:system-ui,sans-serif;background:#f4f6fb;color:#16213d;display:grid;place-items:center;min-height:100vh;margin:0}.card{max-width:560px;background:white;border:1px solid #dfe4ef;border-radius:18px;padding:28px;box-shadow:0 18px 60px #22315a18}h1{font-size:22px;margin:0 0 12px}p{line-height:1.55;color:#59657c}button{border:0;border-radius:10px;padding:11px 16px;background:#6c3df4;color:white;font-weight:700;cursor:pointer}</style><main class="card"><h1>${ok ? "Подключение завершено" : "Подключение не завершено"}</h1><p id="message"></p><button onclick="window.close()">Закрыть окно</button></main><script>const result=${payload};document.getElementById('message').textContent=result.message;window.opener?.postMessage(result,window.location.origin);if(result.ok)setTimeout(()=>window.close(),1800);</script></html>`;
+  response.writeHead(ok ? 200 : 400, { "Content-Type": "text/html; charset=utf-8", "Cache-Control": "no-store" });
+  response.end(html);
+}
+
+const server = http.createServer(async (request, response) => {
+  try {
+    const url = new URL(request.url, `http://${request.headers.host || `${host}:${port}`}`);
+    if (url.pathname === "/auth/callback") await handleChatGPTCallback(response, url);
+    else if (url.pathname.startsWith("/api/")) await handleApi(request, response, url.pathname);
+    else await serveStatic(response, url.pathname);
+  } catch (error) {
+    const status = error instanceof SyntaxError ? 400 : 500;
+    sendJson(response, status, { error: error.message || "Внутренняя ошибка сервера." });
+  }
+});
+
+server.listen(port, host, () => {
+  console.log(`Marketplace Operations Center: http://${host}:${port}`);
+});
+
+const agentTimer = setInterval(() => {
+  const automation = store.get().automation;
+  if (!automation.enabled) return;
+  runSystemCycle("scheduler", false).catch((error) => console.error("Automation cycle failed:", error.message));
+}, 60 * 1000);
+agentTimer.unref();
+
+function shutdown() {
+  server.close(() => process.exit(0));
+}
+
+process.on("SIGINT", shutdown);
+process.on("SIGTERM", shutdown);

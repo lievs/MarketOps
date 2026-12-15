@@ -1,0 +1,7 @@
+data/state.json
+data/.vault.key
+data/credentials.enc
+data/*.tmp
+*.log
+.DS_Store
+node_modules/

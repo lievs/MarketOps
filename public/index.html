@@ -1,0 +1,443 @@
+<!doctype html>
+<html lang="ru">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="description" content="Операционный центр и цифровая команда для Wildberries и Ozon" />
+    <title>MarketOps — цифровая команда WB и Ozon</title>
+    <link rel="stylesheet" href="/styles.css" />
+  </head>
+  <body>
+    <div class="app-shell">
+      <aside class="sidebar" id="sidebar">
+        <div class="brand">
+          <div class="brand-mark" aria-hidden="true">M</div>
+          <div>
+            <strong>MarketOps</strong>
+            <span>Цифровая команда</span>
+          </div>
+        </div>
+
+        <nav class="nav" aria-label="Основная навигация">
+          <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span>Обзор</button>
+          <button class="nav-item" data-view="agents"><span class="nav-icon">◆</span>Цифровые сотрудники <span class="nav-count" id="nav-agent-count">0</span></button>
+          <button class="nav-item" data-view="actions"><span class="nav-icon">✓</span>Действия <span class="nav-count" id="nav-action-count">0</span></button>
+          <button class="nav-item" data-view="market"><span class="nav-icon">◈</span>Радар рынка <span class="nav-count" id="nav-market-count">0</span></button>
+          <button class="nav-item" data-view="products"><span class="nav-icon">□</span>Товары</button>
+          <button class="nav-item" data-view="content"><span class="nav-icon">✦</span>Карточки и SEO</button>
+          <button class="nav-item" data-view="ads"><span class="nav-icon">◎</span>Реклама</button>
+          <button class="nav-item" data-view="finance"><span class="nav-icon">₽</span>Прибыль</button>
+          <button class="nav-item" data-view="supply"><span class="nav-icon">▦</span>Поставки</button>
+          <button class="nav-item" data-view="communications"><span class="nav-icon">●</span>Отзывы</button>
+          <button class="nav-item" data-view="report"><span class="nav-icon">≡</span>Отчёт руководителя</button>
+          <button class="nav-item" data-view="import"><span class="nav-icon">⇧</span>Импорт данных</button>
+          <button class="nav-item" data-view="connections"><span class="nav-icon">⛓</span>Подключения</button>
+          <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span>Автоматизация</button>
+        </nav>
+
+        <div class="sidebar-footer">
+          <div class="automation-card">
+            <span class="eyebrow">Режим работы</span>
+              <strong><i class="status-dot"></i> Команда активна</strong>
+              <p>Агенты анализируют WB и Ozon, важные изменения проходят согласование.</p>
+          </div>
+          <div class="version">MarketOps · версия 2.3</div>
+        </div>
+      </aside>
+
+      <main class="main">
+        <header class="topbar">
+          <button class="menu-button" id="menu-button" aria-label="Открыть меню">☰</button>
+          <div>
+            <p class="breadcrumb">WB + Ozon / <span id="account-name">Все кабинеты</span></p>
+            <h1 id="page-title">Центр управления</h1>
+          </div>
+          <div class="topbar-actions">
+            <label class="active-user"><span>Роль</span><select id="active-user-select" aria-label="Активный пользователь"></select></label>
+            <div class="sync-state">
+              <span>Данные обновлены</span>
+              <strong id="updated-at">—</strong>
+            </div>
+            <button class="icon-button" id="refresh-button" aria-label="Обновить данные">↻</button>
+          </div>
+        </header>
+
+        <div class="content">
+          <div class="loading" id="loading"><div class="spinner"></div><span>Собираем показатели…</span></div>
+          <div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+          <section class="view active" id="view-overview">
+            <div class="hero" id="hero"></div>
+            <div class="kpi-grid" id="kpi-grid"></div>
+            <div class="marketplace-grid" id="marketplace-grid"></div>
+            <div class="dashboard-grid">
+              <article class="panel panel-wide">
+                <div class="panel-header">
+                  <div><span class="eyebrow">Продажи</span><h2>Выручка по товарам</h2></div>
+                  <span class="period-chip" id="period-label">—</span>
+                </div>
+                <div class="bar-chart" id="revenue-chart"></div>
+              </article>
+              <article class="panel">
+                <div class="panel-header">
+                  <div><span class="eyebrow">Контроль</span><h2>Фокус сегодня</h2></div>
+                </div>
+                <div class="focus-list" id="focus-list"></div>
+              </article>
+              <article class="panel">
+                <div class="panel-header">
+                  <div><span class="eyebrow">Остатки</span><h2>Риски запаса</h2></div>
+                </div>
+                <div class="stock-list" id="stock-list"></div>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header">
+                  <div><span class="eyebrow">Автоматизация</span><h2>Цифровая команда</h2></div>
+                </div>
+                <div class="workplaces" id="workplaces"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="view" id="view-agents">
+            <div class="section-intro">
+              <div><span class="eyebrow">Цифровая команда</span><h2>Агенты, заменяющие рабочие функции</h2><p>Подключайте нужных сотрудников, выбирайте уровень самостоятельности и контролируйте их текущие заключения.</p></div>
+              <div class="header-actions"><button class="secondary-button" id="run-agents">Обновить правила</button><button class="primary-button" id="run-ai-agents">ИИ: запустить активных</button></div>
+            </div>
+            <div class="agent-legend"><span><i class="legend-dot healthy"></i>Норма</span><span><i class="legend-dot attention"></i>Требует внимания</span><span><i class="legend-dot critical"></i>Критично</span><span><i class="legend-dot offline"></i>Отключён</span></div>
+            <div class="agents-grid" id="agents-grid"></div>
+          </section>
+
+          <section class="view" id="view-actions">
+            <div class="section-intro">
+              <div><span class="eyebrow">Очередь решений</span><h2>Действия и согласования</h2><p>Система формирует действия из фактов. Финансово значимые изменения остаются под контролем человека.</p></div>
+              <div class="segmented" id="action-filters">
+                <button class="active" data-filter="active">Активные</button>
+                <button data-filter="all">Все</button>
+                <button data-filter="done">Выполненные</button>
+              </div>
+            </div>
+            <div class="action-list" id="action-list"></div>
+          </section>
+
+          <section class="view" id="view-market">
+            <div class="section-intro">
+              <div><span class="eyebrow">Поиск новых продуктов</span><h2>Радар возможностей WB + Ozon</h2><p>Система сравнивает спрос, конкуренцию и сценарную экономику. У каждого числа виден источник и уровень уверенности.</p></div>
+              <div class="market-actions"><input id="market-file-input" type="file" accept=".csv,.json,text/csv,application/json" hidden><button class="secondary-button danger-button" id="clear-market-demo" hidden>Удалить демо-ниши</button><button class="secondary-button" id="download-market-template">Шаблон категорий</button><button class="secondary-button" id="import-market-file">Импорт рыночных данных</button><button class="primary-button" id="discover-market">Найти ниши автоматически</button><button class="secondary-button" id="open-market-candidate">Добавить вручную</button></div>
+            </div>
+            <div class="market-notice" id="market-notice"></div>
+            <div class="market-mode-tabs" id="market-mode-tabs"><button class="active" data-market-mode="fit"><strong>Под возможности бизнеса</strong><span>Бюджет, маржа, риск и ваш ассортимент</span></button><button data-market-mode="adjacent"><strong>Рядом с ассортиментом</strong><span>Ядро и смежные категории кабинета</span></button><button data-market-mode="all"><strong>Весь рынок</strong><span>Без привязки к текущей матрице</span></button></div>
+            <article class="panel market-profile-panel">
+              <div class="panel-header"><div><span class="eyebrow">Персонализация</span><h2>Профиль бизнеса</h2></div><span class="period-chip">влияет на рейтинг ниш</span></div>
+              <form id="market-profile-form" class="market-profile-form">
+                <label>Стратегия<select id="market-strategy"><option value="conservative">Консервативная</option><option value="balanced">Сбалансированная</option><option value="aggressive">Агрессивная</option></select></label>
+                <label>Доступный бюджет, ₽<input id="market-budget" type="number" min="0" step="10000"></label>
+                <label>Целевая маржа, %<input id="market-target-margin" type="number" min="0" max="100" step="1"></label>
+                <label>Макс. себестоимость, ₽<input id="market-max-cost" type="number" min="0" step="100"></label>
+                <label>Макс. возвраты, %<input id="market-max-returns" type="number" min="0" max="80" step="1"></label>
+                <label>Макс. бюджет запуска, ₽<input id="market-max-launch" type="number" min="0" step="10000"></label>
+                <div class="marketplace-checks"><label><input id="market-profile-wb" type="checkbox"> Wildberries</label><label><input id="market-profile-ozon" type="checkbox"> Ozon</label></div>
+                <button class="primary-button" type="submit">Сохранить профиль</button>
+              </form>
+              <div class="assortment-profile" id="assortment-profile"></div>
+            </article>
+            <div class="ad-summary" id="market-summary"></div>
+            <div class="market-toolbar">
+              <label>Площадка<select id="marketplace-filter"><option value="all">Все площадки</option><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></label>
+              <label>Минимальный рейтинг<input id="market-score-filter" type="range" min="0" max="90" step="5" value="0"><strong id="market-score-value">0</strong></label>
+              <label>Поиск<input id="market-search" type="search" placeholder="Ниша, категория или запрос"></label>
+              <div><button class="small-button" id="market-watch-filter">☆ Только наблюдаемые</button><div class="source-legend"><span class="source-badge fact">Факт</span><span class="source-badge observed">Наблюдение</span><span class="source-badge estimated">Оценка</span></div></div>
+            </div>
+            <div class="opportunity-grid" id="opportunity-grid"></div>
+
+            <div class="market-lab-grid">
+              <article class="panel scenario-panel">
+                <div class="panel-header"><div><span class="eyebrow">Что будет, если</span><h2>Симулятор запуска</h2></div><span class="period-chip">сценарная модель</span></div>
+                <form id="market-scenario-form" class="scenario-form">
+                  <label class="form-field scenario-wide">Гипотеза<select id="scenario-candidate"></select></label>
+                  <label class="form-field">Цена, ₽<input id="scenario-price" type="number" min="1" step="10"></label>
+                  <label class="form-field">Себестоимость, ₽<input id="scenario-cost" type="number" min="0" step="10"></label>
+                  <label class="form-field">Спрос ниши, шт./мес.<input id="scenario-demand" type="number" min="1" step="100"></label>
+                  <label class="form-field">Достижимая доля, %<input id="scenario-share" type="number" min="0.1" max="25" step="0.1"></label>
+                  <label class="form-field">Целевой ДРР, %<input id="scenario-drr" type="number" min="0" max="100" step="0.5"></label>
+                  <label class="form-field">Бюджет запуска, ₽<input id="scenario-budget" type="number" min="0" step="1000"></label>
+                  <button class="primary-button scenario-wide" type="submit">Пересчитать сценарий</button>
+                </form>
+                <div class="scenario-output" id="scenario-output"></div>
+              </article>
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">Достоверность</span><h2>Качество источников</h2></div><strong class="quality-score" id="market-quality-score">—</strong></div>
+                <div class="data-source-list" id="market-source-list"></div>
+              </article>
+            </div>
+          </section>
+
+          <section class="view" id="view-products">
+            <div class="section-intro">
+              <div><span class="eyebrow">Ассортимент</span><h2>Товары</h2><p>Продажи, динамика и обеспеченность запасом в одном представлении.</p></div>
+            </div>
+            <div class="table-card">
+              <div class="table-toolbar"><input id="product-search" type="search" placeholder="Найти товар или артикул" aria-label="Поиск товара" /></div>
+              <div class="table-scroll"><table><thead><tr><th>Товар</th><th>Продажи</th><th>Динамика</th><th>Выручка</th><th>Остаток</th><th>Покрытие</th><th>Возвраты</th></tr></thead><tbody id="products-table"></tbody></table></div>
+            </div>
+          </section>
+
+          <section class="view" id="view-content">
+            <div class="section-intro">
+              <div><span class="eyebrow">Контент и органика</span><h2>Аудит карточек WB + Ozon</h2><p>Оценка полноты каждой карточки, конкретные недочёты и рекомендации менеджеру контента.</p></div>
+            </div>
+            <div class="ad-summary" id="content-summary"></div>
+            <div class="content-toolbar"><input id="content-search" type="search" placeholder="Найти карточку или артикул"><select id="content-status-filter"><option value="all">Все состояния</option><option value="critical">Критичные</option><option value="attention">Требуют исправления</option><option value="healthy">В норме</option><option value="unknown">Недостаточно данных</option></select><span id="content-result-count"></span></div>
+            <div class="content-audit-list" id="content-audit-list"></div>
+            <button class="secondary-button content-load-more" id="content-load-more" hidden>Показать ещё</button>
+          </section>
+
+          <section class="view" id="view-ads">
+            <div class="section-intro">
+              <div><span class="eyebrow">Performance</span><h2>Рекламные кампании</h2><p>Показываем эффективность кампаний отдельно от итоговой экономики товара.</p></div>
+            </div>
+            <div class="ad-summary" id="ad-summary"></div>
+            <div class="table-card">
+              <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th>Расход</th><th>CTR</th><th>Конверсия</th><th>CPO</th><th>ДРР</th><th>ROAS</th></tr></thead><tbody id="ads-table"></tbody></table></div>
+            </div>
+          </section>
+
+          <section class="view" id="view-finance">
+            <div class="section-intro">
+              <div><span class="eyebrow">Управленческий P&amp;L</span><h2>Прибыль и юнит-экономика</h2><p>Выручка, себестоимость, комиссии, логистика, хранение, реклама и налоги по каждому товару. Оценочные расходы помечаются отдельно.</p></div>
+            </div>
+            <div class="ad-summary" id="profit-summary"></div>
+            <article class="panel economics-panel">
+              <div class="panel-header"><div><span class="eyebrow">Допущения</span><h2>Значения по умолчанию</h2></div><span class="period-chip">применяются при отсутствии факта</span></div>
+              <form id="economics-form" class="inline-settings">
+                <label>Комиссия, %<input id="economics-commission" type="number" min="0" max="100" step="0.1"></label>
+                <label>Логистика, ₽/продажу<input id="economics-logistics" type="number" min="0" step="1"></label>
+                <label>Хранение, ₽/ед.<input id="economics-storage" type="number" min="0" step="0.1"></label>
+                <label>Налог, %<input id="economics-tax" type="number" min="0" max="100" step="0.1"></label>
+                <label>Прочие, %<input id="economics-other" type="number" min="0" max="100" step="0.1"></label>
+                <button class="primary-button" type="submit">Пересчитать</button>
+              </form>
+            </article>
+            <div class="table-card">
+              <div class="table-scroll"><table><thead><tr><th>Товар</th><th>Выручка</th><th>Себестоимость</th><th>Комиссия</th><th>Логистика</th><th>Реклама</th><th>Прибыль</th><th>Маржа</th><th>Качество данных</th><th></th></tr></thead><tbody id="profit-table"></tbody></table></div>
+            </div>
+          </section>
+
+          <section class="view" id="view-supply">
+            <div class="section-intro">
+              <div><span class="eyebrow">Прогноз 7 / 30 / 60</span><h2>Поставки и распределение по складам</h2><p>Прогноз учитывает текущую скорость продаж, динамику, срок поставки и страховой запас.</p></div>
+            </div>
+            <div class="ad-summary" id="supply-summary"></div>
+            <div class="supply-list" id="supply-list"></div>
+          </section>
+
+          <section class="view" id="view-communications">
+            <div class="section-intro">
+              <div><span class="eyebrow">Покупатели</span><h2>Отзывы и вопросы WB + Ozon</h2><p>Единая очередь, оценка негатива и готовые черновики ответов. Отправка ответа остаётся под контролем менеджера.</p></div>
+            </div>
+            <div class="ad-summary" id="communication-summary"></div>
+            <div class="review-list" id="review-list"></div>
+          </section>
+
+          <section class="view" id="view-report">
+            <div class="section-intro">
+              <div><span class="eyebrow">Для руководителя</span><h2>Ежедневный операционный отчёт</h2><p>Короткое резюме бизнеса, риски, решения и качество исходных данных.</p></div>
+              <div class="report-actions"><a class="secondary-button button-link" href="/api/reports/daily.txt" download>Скачать TXT</a><button class="primary-button" id="send-daily-report">Отправить в Telegram</button></div>
+            </div>
+            <article class="report-card" id="daily-report"></article>
+          </section>
+
+          <section class="view" id="view-import">
+            <div class="section-intro">
+              <div><span class="eyebrow">Источники</span><h2>Импорт данных</h2><p>Загрузите таблицу товаров. Демо-данные можно восстановить в любой момент.</p></div>
+            </div>
+            <div class="import-grid">
+              <article class="upload-card" id="drop-zone">
+                <div class="upload-icon">⇧</div>
+                <h3>CSV или JSON</h3>
+                <p>Перетащите файл сюда или выберите на компьютере. Максимальный размер — 5 МБ.</p>
+                <input type="file" id="file-input" accept=".csv,.json,text/csv,application/json" hidden />
+                <button class="primary-button" id="choose-file">Выбрать файл</button>
+                <span class="file-name" id="file-name"></span>
+                <div class="import-options">
+                  <label>Площадка<select id="import-marketplace"><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></label>
+                  <label>Название кабинета<input id="import-label" value="Импортированный кабинет" /></label>
+                </div>
+              </article>
+              <article class="panel import-help">
+                <span class="eyebrow">Формат</span>
+                <h2>Поддерживаемые поля</h2>
+                <p>Обязателен только артикул. Остальные показатели можно добавлять постепенно.</p>
+                <div class="field-chips">
+                  <span>Артикул продавца</span><span>Название</span><span>Остаток</span><span>Продажи</span><span>Выручка</span><span>Возвраты</span><span>Цена</span><span>Себестоимость</span><span>Предыдущие продажи</span>
+                </div>
+                <button class="secondary-button" id="download-template">Скачать шаблон CSV</button>
+              </article>
+            </div>
+            <div class="danger-zone">
+              <div><strong>Вернуть демонстрационный кабинет</strong><p>Импортированные данные будут заменены демо-набором.</p></div>
+              <button class="secondary-button" id="reset-demo">Восстановить демо</button>
+            </div>
+          </section>
+
+          <section class="view" id="view-connections">
+            <div class="section-intro">
+              <div><span class="eyebrow">Интеграции</span><h2>Кабинеты маркетплейсов</h2><p>Подключения можно временно выключать без удаления ключей. Секреты хранятся локально в зашифрованном виде.</p></div>
+              <button class="primary-button" id="open-connection-form">Подключить кабинет</button>
+            </div>
+            <div class="connections-summary" id="connections-summary"></div>
+            <div class="connections-list" id="connections-list"></div>
+            <article class="security-note"><div class="security-icon">⌾</div><div><strong>Безопасность доступа</strong><p>API-ключи не отправляются в интерфейс и не попадают в журнал. Перед сохранением сервис проверяет ключ официальным API площадки и шифрует его AES-256-GCM.</p></div></article>
+          </section>
+
+          <section class="view" id="view-system">
+            <div class="section-intro">
+              <div><span class="eyebrow">Оркестрация</span><h2>Автоматизация и журнал</h2><p>Система синхронизирует активные кабинеты по расписанию, запускает цифровую команду и фиксирует результат каждого цикла.</p></div>
+              <button class="primary-button" id="run-system">Запустить полный цикл</button>
+            </div>
+            <div class="system-grid">
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">Расписание</span><h2>Фоновая работа</h2></div><label class="switch"><input id="automation-enabled" type="checkbox"><span class="switch-track"></span></label></div>
+                <form id="automation-form" class="settings-form">
+                  <label class="form-field">Синхронизация кабинетов, минут<input id="sync-interval" type="number" min="15" max="1440" step="5"></label>
+                  <label class="form-field">Запуск агентов, минут<input id="agent-interval" type="number" min="5" max="1440" step="5"></label>
+                  <button class="primary-button" type="submit">Сохранить расписание</button>
+                </form>
+                <div class="system-status" id="system-status"></div>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header"><div><span class="eyebrow">Аудит</span><h2>Журнал работы</h2></div><span class="period-chip">последние 50 событий</span></div>
+                <div class="activity-list" id="activity-list"></div>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header"><div><span class="eyebrow">Контролёр кабинетов</span><h2>Допустимые лимиты</h2></div><span class="period-chip">применяются ко всем кабинетам</span></div>
+                <form id="control-limits-form" class="inline-settings">
+                  <label>Макс. ДРР, %<input id="control-max-drr" type="number" min="0" max="100" step="0.5"></label>
+                  <label>Макс. цена корзины, ₽<input id="control-max-basket" type="number" min="0" step="10"></label>
+                  <label>Макс. доля главной, %<input id="control-max-home-share" type="number" min="0" max="100" step="1"></label>
+                  <label>Мин. остаток, шт.<input id="control-min-stock" type="number" min="0" step="1"></label>
+                  <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1"></label>
+                  <button class="primary-button" type="submit">Сохранить лимиты</button>
+                </form>
+                <p class="panel-copy">Цена корзины и доля главной проверяются только там, где рекламный API возвращает эти поля. Отсутствующие данные агент помечает, а не восстанавливает догадками.</p>
+              </article>
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">Безопасность</span><h2>Исполнение действий</h2></div><label class="switch"><input id="execution-enabled" type="checkbox"><span class="switch-track"></span></label></div>
+                <p class="panel-copy">Внешние операции доступны только после согласования, в пределах лимитов и с записью результата.</p>
+                <form id="execution-policy-form" class="settings-form">
+                  <label class="form-field">Максимальное изменение цены, %<input id="max-price-change" type="number" min="1" max="50"></label>
+                  <label class="form-field">Лимит рекламного расхода в день, ₽<input id="max-ad-spend" type="number" min="0" step="100"></label>
+                  <button class="primary-button" type="submit">Сохранить политику</button>
+                </form>
+              </article>
+              <article class="panel">
+                <div class="panel-header"><div><span class="eyebrow">Уведомления</span><h2>Telegram</h2></div><span class="period-chip" id="telegram-status">не подключён</span></div>
+                <form id="telegram-form" class="settings-form">
+                  <label class="form-field">Токен бота<input id="telegram-token" type="password" autocomplete="off" placeholder="123456:ABC…"></label>
+                  <label class="form-field">Chat ID<input id="telegram-chat-id" autocomplete="off" placeholder="-100…"></label>
+                  <label class="check-row"><input id="telegram-urgent" type="checkbox" checked> Срочные уведомления</label>
+                  <label class="check-row"><input id="telegram-daily" type="checkbox"> Ежедневный отчёт</label>
+                  <label class="form-field">Время отчёта<input id="telegram-time" type="time" value="09:00"></label>
+                  <div class="form-buttons"><button class="primary-button" type="submit">Проверить и подключить</button><button class="secondary-button" type="button" id="disconnect-telegram">Отключить</button></div>
+                </form>
+              </article>
+              <article class="panel ai-settings-panel">
+                <div class="panel-header"><div><span class="eyebrow">Интеллект агентов</span><h2>OpenAI</h2></div><span class="period-chip" id="openai-status">не подключён</span></div>
+                <p class="panel-copy">Подключите подписку ChatGPT без API-ключа или используйте собственный API-ключ. Каждый сотрудник получает отдельный контекст и возвращает структурированный разбор.</p>
+                <section class="chatgpt-connect-card">
+                  <div><strong>Подписка ChatGPT</strong><p id="chatgpt-account">Не подключена</p></div>
+                  <div class="form-buttons"><button class="primary-button" type="button" id="connect-chatgpt">Продолжить с ChatGPT</button><button class="secondary-button" type="button" id="disconnect-chatgpt">Отключить</button></div>
+                </section>
+                <form id="ai-provider-form" class="settings-form compact-settings">
+                  <label class="form-field">Источник ИИ<select id="ai-provider"><option value="auto">Автоматически</option><option value="chatgpt">Подписка ChatGPT</option><option value="api">OpenAI API</option></select></label>
+                  <label class="form-field">Модель<input id="openai-model" list="openai-model-options" autocomplete="off" value="gpt-6.2-astra"><datalist id="openai-model-options"></datalist></label>
+                  <div class="form-buttons"><button class="secondary-button" type="submit" id="save-ai-settings">Сохранить источник и модель</button></div>
+                </form>
+                <details class="api-key-details"><summary>Подключение через отдельный API-ключ</summary>
+                <form id="openai-form" class="settings-form">
+                  <label class="form-field">Секретный API-ключ<input id="openai-api-key" type="password" autocomplete="off" placeholder="sk-…"></label>
+                  <div class="form-buttons"><button class="primary-button" type="submit" id="connect-openai">Проверить и сохранить API</button><button class="secondary-button" type="button" id="disconnect-openai">Отключить API</button></div>
+                </form>
+                </details>
+                <p class="form-hint">ИИ не исполняет внешние операции. Изменения цен, рекламы, карточек и поставок остаются на согласовании.</p>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header"><div><span class="eyebrow">Доступ</span><h2>Пользователи и роли</h2></div><span class="period-chip">активная роль управляет правами</span></div>
+                <form id="user-form" class="inline-settings user-create-form"><label>Имя<input id="new-user-name" required placeholder="Имя сотрудника"></label><label>Роль<select id="new-user-role"><option value="manager">Руководитель</option><option value="analyst">Аналитик</option><option value="operator">Оператор</option><option value="viewer">Наблюдатель</option></select></label><button class="primary-button" type="submit">Добавить</button></form>
+                <div class="users-list" id="users-list"></div>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header"><div><span class="eyebrow">Контроль изменений</span><h2>Журнал исполнений</h2></div><span class="period-chip">с поддержкой отката</span></div>
+                <div class="execution-list" id="execution-list"></div>
+              </article>
+              <article class="panel panel-wide">
+                <div class="panel-header"><div><span class="eyebrow">Снимки API</span><h2>Изменения в кабинетах</h2></div><span class="period-chip">было → стало</span></div>
+                <div class="execution-list" id="change-journal-list"></div>
+              </article>
+            </div>
+          </section>
+        </div>
+      </main>
+    </div>
+
+    <div class="modal-backdrop" id="market-candidate-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="market-candidate-title">
+        <div class="modal-header"><div><span class="eyebrow">Рыночное наблюдение</span><h2 id="market-candidate-title">Добавить нишу для проверки</h2></div><button class="icon-button" id="close-market-candidate" aria-label="Закрыть">×</button></div>
+        <form id="market-candidate-form">
+          <div class="modal-field-grid">
+            <label class="form-field">Площадка<select id="candidate-marketplace"><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></label>
+            <label class="form-field">Категория<input id="candidate-category" required placeholder="Хранение и порядок"></label>
+          </div>
+          <label class="form-field">Название продукта<input id="candidate-name" required placeholder="Органайзер под раковину"></label>
+          <label class="form-field">Основной поисковый запрос<input id="candidate-keyword" placeholder="органайзер под раковину"></label>
+          <div class="modal-field-grid">
+            <label class="form-field">Оценка спроса, шт./мес.<input id="candidate-demand" required type="number" min="1"></label>
+            <label class="form-field">Динамика спроса, %<input id="candidate-growth" type="number" step="0.1" value="0"></label>
+            <label class="form-field">Средняя цена, ₽<input id="candidate-price" required type="number" min="1"></label>
+            <label class="form-field">Себестоимость, ₽<input id="candidate-cost" required type="number" min="0"></label>
+            <label class="form-field">Продавцов в нише<input id="candidate-sellers" type="number" min="0"></label>
+            <label class="form-field">Медиана отзывов<input id="candidate-reviews" type="number" min="0"></label>
+            <label class="form-field">Бюджет запуска, ₽<input id="candidate-budget" type="number" min="0"></label>
+            <label class="form-field">Риск возврата, %<input id="candidate-returns" type="number" min="0" max="80" value="8"></label>
+          </div>
+          <p class="form-hint">Введённые рыночные значения сохраняются как наблюдения пользователя. Спрос, продажи и прибыль останутся расчётными оценками до подтверждения источниками.</p>
+          <div class="modal-actions"><button type="button" class="secondary-button" id="cancel-market-candidate">Отмена</button><button type="submit" class="primary-button">Добавить в радар</button></div>
+        </form>
+      </div>
+    </div>
+
+    <div class="modal-backdrop" id="connection-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="connection-title">
+        <div class="modal-header"><div><span class="eyebrow">Новое подключение</span><h2 id="connection-title">Добавить кабинет</h2></div><button class="icon-button" id="close-connection-form" aria-label="Закрыть">×</button></div>
+        <form id="connection-form">
+          <label class="form-field">Площадка<select id="connection-marketplace" name="marketplace"><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></label>
+          <label class="form-field">Название кабинета<input id="connection-label" name="label" placeholder="Например, Основной магазин" /></label>
+          <div id="wb-credentials"><label class="form-field">API-токен Wildberries<input id="wb-token" name="token" type="password" autocomplete="off" placeholder="Вставьте токен категории аналитики" /></label></div>
+          <div id="ozon-credentials" hidden>
+            <label class="form-field">Seller API · Client ID<input id="ozon-client-id" name="clientId" autocomplete="off" /></label>
+            <label class="form-field">Seller API · API-ключ<input id="ozon-api-key" name="apiKey" type="password" autocomplete="off" /></label>
+            <div class="credential-divider"><strong>Performance API</strong><span>необязательно · для рекламы и управления кампаниями</span></div>
+            <label class="form-field">Performance · Client ID<input id="ozon-performance-client-id" name="performanceClientId" autocomplete="off" placeholder="…@advertising.performance.ozon.ru" /></label>
+            <label class="form-field">Performance · Client Secret<input id="ozon-performance-secret" name="performanceClientSecret" type="password" autocomplete="off" /></label>
+          </div>
+          <p class="form-hint">Ключ будет проверен официальным API. Приложение не показывает сохранённый ключ повторно.</p>
+          <div class="modal-actions"><button type="button" class="secondary-button" id="cancel-connection-form">Отмена</button><button type="submit" class="primary-button" id="save-connection">Проверить и подключить</button></div>
+        </form>
+      </div>
+    </div>
+    <div class="modal-backdrop" id="economics-modal" hidden>
+      <div class="modal" role="dialog" aria-modal="true" aria-labelledby="economics-title">
+        <div class="modal-header"><div><span class="eyebrow">Товар</span><h2 id="economics-title">Фактическая экономика</h2></div><button class="icon-button" id="close-economics-form" aria-label="Закрыть">×</button></div>
+        <form id="product-economics-form">
+          <input id="economics-account-id" type="hidden"><input id="economics-sku" type="hidden">
+          <label class="form-field">Себестоимость единицы, ₽<input id="product-cost" type="number" min="0" step="0.01"></label>
+          <label class="form-field">Комиссия, %<input id="product-commission" type="number" min="0" max="100" step="0.1"></label>
+          <label class="form-field">Логистика за период, ₽<input id="product-logistics" type="number" min="0" step="1"></label>
+          <label class="form-field">Хранение за период, ₽<input id="product-storage" type="number" min="0" step="1"></label>
+          <div class="modal-actions"><button type="button" class="secondary-button" id="cancel-economics-form">Отмена</button><button type="submit" class="primary-button">Сохранить и пересчитать</button></div>
+        </form>
+      </div>
+    </div>
+    <script type="module" src="/app.js"></script>
+  </body>
+</html>

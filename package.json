@@ -1,0 +1,18 @@
+{
+  "name": "marketplace-operations-center",
+  "version": "2.4.0",
+  "private": true,
+  "type": "module",
+  "description": "Операционный центр и цифровая команда для Wildberries и Ozon",
+  "scripts": {
+    "start": "node src/server.mjs",
+    "dev": "node --watch src/server.mjs",
+    "test": "node --test"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "jose": "^6.2.18"
+  }
+}
