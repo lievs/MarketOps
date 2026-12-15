@@ -63,6 +63,7 @@ export function buildOperationsView(state, analysis) {
   const actual = completedOutcomes.reduce((sum, item) => sum + number(item.actualValue), 0);
   return {
     dailySnapshots: snapshots.slice(0, 90),
+    readyToShip: state.readyToShip || [],
     competitors,
     competitorAlerts: (state.competitorAlerts || []).slice(0, 50),
     launches,

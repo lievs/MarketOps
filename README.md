@@ -79,6 +79,8 @@ npm test
 - `GET /api/operations/competitors` — список наблюдаемых конкурентов;
 - `POST/PATCH/DELETE /api/operations/competitors/:id` — управление наблюдениями конкурентов;
 - `POST /api/operations/competitors/:id/observations` — добавить ручной ценовой/рейтинговый срез конкурента;
+- `POST /api/operations/competitors/import` — импорт конкурентов из Excel;
+- `POST /api/operations/ready-to-ship/import` — импорт готовых к отгрузке товаров из Excel;
 - `POST/PATCH/DELETE /api/operations/launches/:id` — этапы запуска товара;
 - `POST/PATCH/DELETE /api/operations/suppliers/:id` — база поставщиков;
 - `POST/PATCH/DELETE /api/operations/compliance/:id` — документы и сроки соответствия;

@@ -666,13 +666,14 @@ function renderSystem() {
     ["Конкурентов", operations.competitors?.length || 0],
     ["Запусков", operations.launches?.length || 0],
     ["Поставщиков", operations.suppliers?.length || 0],
+    ["Готово к отгрузке", operations.readyToShip?.length || 0],
     ["Документов на контроль", alerts.expiringDocuments || 0],
     ["Рекомендаций ожидают решения", stats.pending || 0],
     ["Отслежено результатов", stats.tracked || 0],
     ["Точность по факту", stats.accuracy === null || stats.accuracy === undefined ? "нет базы" : `${stats.accuracy}%`]
   ].map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
   const list = (items, label, field = "name") => (items || []).slice(0, 5).map((item) => `<span class="capability ok">${escapeHtml(item[field] || item.title || item.id)}${item.status ? ` · ${escapeHtml(item.status)}` : ""}</span>`).join(" ") || `<span class="muted-copy">нет записей</span>`;
-  $("#operations-lists").innerHTML = `<div><strong>Конкуренты:</strong> ${list(operations.competitors)}</div><div><strong>Запуски:</strong> ${list(operations.launches)}</div><div><strong>Поставщики:</strong> ${list(operations.suppliers)}</div><div><strong>Документы:</strong> ${list(operations.complianceDocuments, "", "title")}</div>`;
+  $("#operations-lists").innerHTML = `<div><strong>Конкуренты:</strong> ${list(operations.competitors)}</div><div><strong>Запуски:</strong> ${list(operations.launches)}</div><div><strong>Поставщики:</strong> ${list(operations.suppliers)}</div><div><strong>Документы:</strong> ${list(operations.complianceDocuments, "", "title")}</div><div><strong>Готово к отгрузке:</strong> ${list(operations.readyToShip, "", "sku")}</div>`;
   const submitOperation = async (form, resource, body) => {
     try { state.dashboard = await api(`/api/operations/${resource}`, { method: "POST", body: JSON.stringify(body) }); form.reset(); renderAll(); showToast("Запись сохранена"); }
     catch (error) { showToast(error.message, "error"); }
@@ -1055,6 +1056,22 @@ async function importCompetitorsExcel(file) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function importReadyToShipExcel(file) {
+  if (!file) return;
+  try {
+    const content = await new Promise((resolve, reject) => {
+      const reader = new FileReader();
+      reader.onload = () => resolve(String(reader.result).split(",", 2)[1]);
+      reader.onerror = reject;
+      reader.readAsDataURL(file);
+    });
+    const result = await api("/api/operations/ready-to-ship/import", { method: "POST", body: JSON.stringify({ content }) });
+    state.dashboard = result;
+    renderAll();
+    showToast(`Загружено готовых строк: ${result.imported}${result.importErrors?.length ? ` · ошибок: ${result.importErrors.length}` : ""}`);
+  } catch (error) { showToast(error.message, "error"); }
+}
+
 function bindEvents() {
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
@@ -1080,6 +1097,8 @@ function bindEvents() {
   $("#market-file-input").addEventListener("change", (event) => importMarketObservations(event.target.files[0]));
   $("#import-competitors").addEventListener("click", () => $("#competitor-file").click());
   $("#competitor-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
+  $("#import-ready-to-ship").addEventListener("click", () => $("#ready-to-ship-file").click());
+  $("#ready-to-ship-file").addEventListener("change", (event) => importReadyToShipExcel(event.target.files[0]));
   $("#download-market-template").addEventListener("click", downloadMarketTemplate);
   $("#clear-market-demo").addEventListener("click", clearMarketDemo);
   $("#scenario-candidate").addEventListener("change", (event) => setScenarioCandidate(event.target.value));

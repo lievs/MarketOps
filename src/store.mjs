@@ -58,6 +58,7 @@ export class JsonStore {
     this.state.complianceDocuments ||= [];
     this.state.recommendationOutcomes ||= [];
     this.state.financePlan ||= { items: [], horizonDays: 90, updatedAt: null };
+    this.state.readyToShip ||= [];
     this.state.economics = {
       commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5,
       ...this.state.economics
@@ -221,6 +222,15 @@ export class JsonStore {
     this.state.meta.updatedAt = new Date().toISOString();
     await this.save();
     return structuredClone(this.state.financePlan);
+  }
+
+  async upsertReadyToShip(items) {
+    const map = new Map((this.state.readyToShip || []).map((item) => [item.key, item]));
+    for (const item of items) map.set(item.key, item);
+    this.state.readyToShip = [...map.values()].sort((a, b) => String(a.readyAt || "").localeCompare(String(b.readyAt || ""))).slice(-5000);
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.readyToShip);
   }
 
   async addExecution(execution) {

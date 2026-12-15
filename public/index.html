@@ -305,6 +305,7 @@
                   <form id="launch-form" class="inline-settings"><strong>Запуск товара</strong><input id="launch-name" placeholder="Товар / гипотеза" required><input id="launch-budget" type="number" min="0" placeholder="Бюджет"><select id="launch-status"><option value="idea">Идея</option><option value="validation">Проверка</option><option value="sample">Образец</option><option value="test-batch">Тестовая партия</option></select><button class="secondary-button" type="submit">Добавить</button></form>
                   <form id="supplier-form" class="inline-settings"><strong>Поставщик</strong><input id="supplier-name" placeholder="Название" required><input id="supplier-contact" placeholder="Контакт"><input id="supplier-moq" type="number" min="0" placeholder="MOQ"><button class="secondary-button" type="submit">Добавить</button></form>
                   <form id="compliance-form" class="inline-settings"><strong>Документ</strong><input id="compliance-title" placeholder="Сертификат / декларация" required><input id="compliance-expires" type="date"><input id="compliance-sku" placeholder="Артикул"><button class="secondary-button" type="submit">Добавить</button></form>
+                  <div class="inline-settings"><strong>Готово к отгрузке</strong><input id="ready-to-ship-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" type="button" id="import-ready-to-ship">Импорт Excel</button></div>
                 </div>
                 <div id="operations-lists" class="panel-copy"></div>
               </article>

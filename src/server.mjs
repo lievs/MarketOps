@@ -525,6 +525,31 @@ async function handleApi(request, response, pathname) {
     await store.addActivity({ type: "market", status: "success", title: "Импорт конкурентов завершён", detail: `Добавлено наблюдений: ${imported}`, source: "excel-import" });
     return sendJson(response, 201, { ...dashboardPayload(), imported });
   }
+  if (request.method === "POST" && pathname === "/api/operations/ready-to-ship/import") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    if (!body.content) return sendJson(response, 400, { error: "Передайте Excel-файл в поле content в Base64." });
+    let rows;
+    try {
+      const workbook = XLSX.read(Buffer.from(String(body.content), "base64"), { type: "buffer" });
+      rows = XLSX.utils.sheet_to_json(workbook.Sheets[workbook.SheetNames[0]], { defval: "" });
+    } catch (error) { return sendJson(response, 400, { error: `Не удалось прочитать Excel: ${error.message}` }); }
+    const normalize = (value) => String(value || "").trim().toLowerCase().replace(/[\s_]+/g, " ");
+    const pick = (row, names) => { const key = Object.keys(row).find((candidate) => names.includes(normalize(candidate))); return key ? row[key] : ""; };
+    const errors = [];
+    const items = [];
+    rows.forEach((row, index) => {
+      const sku = String(pick(row, ["артикул", "артикул продавца", "sku", "vendorcode"])).trim();
+      const quantity = Number(String(pick(row, ["количество", "кол-во", "qty", "остаток"])).replace(/\s/g, "").replace(",", "."));
+      if (!sku || !Number.isFinite(quantity) || quantity <= 0) { errors.push({ row: index + 2, error: "Нужны артикул и положительное количество." }); return; }
+      const accountId = String(pick(row, ["кабинет", "accountid", "account id"])).trim() || "не указан";
+      const box = String(pick(row, ["короб", "номер короба", "box"])).trim();
+      items.push({ key: `${accountId}:${sku}:${box}`, accountId, marketplace: String(pick(row, ["площадка", "marketplace"])).trim().toLowerCase() || null, sku, name: String(pick(row, ["название", "товар", "наименование"])).trim(), quantity, box: box || null, warehouse: String(pick(row, ["склад", "warehouse"])).trim() || null, readyAt: String(pick(row, ["дата готовности", "готово к отгрузке", "readyat"])).trim() || new Date().toISOString().slice(0, 10), status: String(pick(row, ["статус", "status"])).trim() || "ready", importedAt: new Date().toISOString() });
+    });
+    await store.upsertReadyToShip(items);
+    await store.addActivity({ type: "system", status: errors.length ? "warning" : "success", title: "Импорт готовых к отгрузке товаров", detail: `Загружено строк: ${items.length}; ошибок: ${errors.length}`, source: "excel-import" });
+    return sendJson(response, errors.length ? 207 : 201, { ...dashboardPayload(), imported: items.length, importErrors: errors });
+  }
   if (request.method === "PATCH" && pathname === "/api/operations/finance-plan") {
     if (!requirePermission(response, "approve")) return;
     const body = await readJson(request);
