@@ -1112,7 +1112,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Центр управления", agents: "Цифровые сотрудники", actions: "Действия", market: "Радар рынка", products: "Товары", content: "Карточки и SEO", ads: "Реклама", finance: "Прибыль", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", report: "Отчёт руководителя", journal: "Журнал работы", import: "Импорт данных", connections: "Подключения", system: "Автоматизация" };
+  const titles = { overview: "Центр управления", agents: "Профессиональный менеджер", products: "Товары", ads: "Реклама и рекламные настройки", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", journal: "Журнал работы", connections: "Подключения", system: "ИИ и уведомления" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1194,6 +1194,13 @@ async function importReadyToShipExcel(file) {
 }
 
 function bindEvents() {
+  const connectionServices = $("#connection-services");
+  if (connectionServices) {
+    const telegramPanel = $("#telegram-form")?.closest("article");
+    const openAiPanel = $(".ai-settings-panel");
+    if (telegramPanel) connectionServices.append(telegramPanel);
+    if (openAiPanel) connectionServices.append(openAiPanel);
+  }
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));

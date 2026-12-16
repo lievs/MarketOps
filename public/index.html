@@ -20,28 +20,21 @@
 
         <nav class="nav" aria-label="Основная навигация">
           <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span>Обзор</button>
-          <button class="nav-item" data-view="agents"><span class="nav-icon">◆</span>Цифровые сотрудники <span class="nav-count" id="nav-agent-count">0</span></button>
-          <button class="nav-item" data-view="actions"><span class="nav-icon">✓</span>Действия <span class="nav-count" id="nav-action-count">0</span></button>
-          <button class="nav-item" data-view="market"><span class="nav-icon">◈</span>Радар рынка <span class="nav-count" id="nav-market-count">0</span></button>
           <button class="nav-item" data-view="products"><span class="nav-icon">□</span>Товары</button>
-          <button class="nav-item" data-view="content"><span class="nav-icon">✦</span>Карточки и SEO</button>
           <button class="nav-item" data-view="ads"><span class="nav-icon">◎</span>Реклама</button>
-          <button class="nav-item" data-view="finance"><span class="nav-icon">₽</span>Прибыль</button>
           <button class="nav-item" data-view="supply"><span class="nav-icon">▦</span>Поставки</button>
           <button class="nav-item" data-view="communications"><span class="nav-icon">●</span>Отзывы</button>
           <button class="nav-item" data-view="competitors"><span class="nav-icon">◉</span>Конкуренты <span class="nav-count" id="nav-competitor-count">0</span></button>
-          <button class="nav-item" data-view="report"><span class="nav-icon">≡</span>Отчёт руководителя</button>
           <button class="nav-item" data-view="journal"><span class="nav-icon">▤</span>Журнал работы <span class="nav-count" id="nav-journal-count">0</span></button>
-          <button class="nav-item" data-view="import"><span class="nav-icon">⇧</span>Импорт данных</button>
           <button class="nav-item" data-view="connections"><span class="nav-icon">⛓</span>Подключения</button>
-          <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span>Автоматизация</button>
+          <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span>ИИ и уведомления</button>
         </nav>
 
         <div class="sidebar-footer">
           <div class="automation-card">
             <span class="eyebrow">Режим работы</span>
               <strong><i class="status-dot"></i> Команда активна</strong>
-              <p>Агенты анализируют WB и Ozon, важные изменения проходят согласование.</p>
+              <p>Профессиональный менеджер анализирует WB и Ozon, важные изменения проходят согласование.</p>
           </div>
           <div class="version">MarketOps · версия 2.3</div>
         </div>
@@ -103,7 +96,7 @@
 
           <section class="view" id="view-agents">
             <div class="section-intro">
-              <div><span class="eyebrow">Цифровая команда</span><h2>Агенты, заменяющие рабочие функции</h2><p>Подключайте нужных сотрудников, выбирайте уровень самостоятельности и контролируйте их текущие заключения.</p></div>
+              <div><span class="eyebrow">Профессиональный менеджер</span><h2>Менеджер по маркетплейсам</h2><p>Один рабочий контур следит за продажами, остатками, рекламой, конкурентами и ежедневными отклонениями по вашему ТЗ.</p></div>
               <div class="header-actions"><button class="secondary-button" id="run-agents">Обновить правила</button><button class="primary-button" id="run-ai-agents">ИИ: запустить активных</button></div>
             </div>
             <div class="agent-legend"><span><i class="legend-dot healthy"></i>Норма</span><span><i class="legend-dot attention"></i>Требует внимания</span><span><i class="legend-dot critical"></i>Критично</span><span><i class="legend-dot offline"></i>Отключён</span></div>
@@ -336,6 +329,7 @@
             </div>
             <div class="connections-summary" id="connections-summary"></div>
             <div class="connections-list" id="connections-list"></div>
+            <div class="connections-list" id="connection-services"></div>
             <article class="security-note"><div class="security-icon">⌾</div><div><strong>Безопасность доступа</strong><p>API-ключи не отправляются в интерфейс и не попадают в журнал. Перед сохранением сервис проверяет ключ официальным API площадки и шифрует его AES-256-GCM.</p></div></article>
           </section>
 
