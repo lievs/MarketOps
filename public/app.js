@@ -94,6 +94,13 @@ function renderJournal() {
   const target = $("#activity-list");
   if (target) target.innerHTML = activity.length ? activity.map((entry) => `<div class="activity-item ${entry.status || "success"}"><i></i><div><strong>${escapeHtml(entry.title)}</strong><p>${escapeHtml(entry.detail || "")}</p></div><div class="activity-time"><span>${typeLabels[entry.type] || escapeHtml(entry.type)}</span><time>${formatDate(entry.at)}</time></div></div>`).join("") : `<div class="empty-state">Журнал пока пуст.</div>`;
   const changes = state.dashboard.changeJournal || [];
+  const analysisTarget = $("#journal-analysis");
+  if (analysisTarget) {
+    const fieldLabels = { price: "Цена", bid: "Ставка", status: "Статус РК", photosCount: "Фото", descriptionLength: "Описание", basketPrice: "Цена корзины" };
+    const counts = changes.reduce((map, item) => { const key = fieldLabels[item.field] || item.field; map[key] = (map[key] || 0) + 1; return map; }, {});
+    const tracked = Object.values(counts).reduce((sum, value) => sum + value, 0);
+    analysisTarget.innerHTML = [["Изменений за период", tracked], ["Изменений цен", counts.Цена || 0], ["Изменений ставок", counts.Ставка || 0], ["Изменений карточек", (counts.Фото || 0) + (counts.Описание || 0)], ["Статус результата", tracked ? "ожидает сопоставления метрик" : "нет изменений"]].map(([label, value]) => `<div class="ad-mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+  }
   const changesTarget = $("#journal-change-list");
   if (changesTarget) changesTarget.innerHTML = changes.length ? changes.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)}</p></div></div>`).join("") : `<div class="empty-state">Изменений пока нет.</div>`;
 }
@@ -151,6 +158,8 @@ function renderPermissionState() {
   ["#automation-form", "#economics-form", "#execution-policy-form", "#telegram-form", "#ai-provider-form"].forEach((selector) => {
     $(selector).querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   });
+  const summarySettingsForm = $("#summary-settings-form");
+  if (summarySettingsForm) summarySettingsForm.querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#user-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageUsers; });
 }
 
@@ -182,6 +191,10 @@ function renderMarketplaceSummary() {
 
 function renderKpis() {
   const s = state.dashboard.summary;
+  const summarySettings = state.dashboard.settings || {};
+  if ($("#summary-target-drr")) $("#summary-target-drr").value = summarySettings.targetDrr ?? 14;
+  if ($("#summary-min-stock")) $("#summary-min-stock").value = summarySettings.minStockUnits ?? 10;
+  if ($("#summary-excess-days")) $("#summary-excess-days").value = summarySettings.excessStockDays ?? 60;
   const cards = [
     ["Выручка", money.format(s.revenue), trend(s.revenueChange), "₽"],
     ["Продажи", number.format(s.sales), trend(s.salesChange), "#"],
@@ -219,6 +232,19 @@ function renderWorkplaces() {
   const target = $("#workplaces");
   if (!target) return;
   target.innerHTML = "";
+}
+
+async function saveSummarySettings(event) {
+  event.preventDefault();
+  try {
+    state.dashboard = await api("/api/settings/control-limits", { method: "PATCH", body: JSON.stringify({
+      targetDrr: Number($("#summary-target-drr").value),
+      minStockUnits: Number($("#summary-min-stock").value),
+      excessStockDays: Number($("#summary-excess-days").value)
+    }) });
+    renderAll();
+    showToast("Настройки сводки сохранены");
+  } catch (error) { showToast(error.message, "error"); }
 }
 
 function renderAgents() {
@@ -788,7 +814,7 @@ async function addCompetitor(event) {
 }
 
 async function checkCompetitors() {
-  try { const result = await api("/api/competitors/check", { method: "POST", body: "{}" }); state.dashboard = result; renderAll(); showToast(`Проверено конкурентов: ${result.competitorCheck?.checked || 0}; изменений: ${result.competitorCheck?.changed || 0}`); }
+  try { const result = await api("/api/system/run", { method: "POST", body: "{}" }); state.dashboard = result; renderAll(); showToast(`Проверка завершена: ${result.operations?.competitorAlerts?.length || 0} уведомлений`); }
   catch (error) { showToast(error.message, "error"); }
 }
 
@@ -1228,6 +1254,7 @@ function bindEvents() {
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
   $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#summary-settings-form").addEventListener("submit", saveSummarySettings);
   $("#ads-settings-toggle").addEventListener("click", () => {
     const panel = $("#ads-settings-panel");
     panel.hidden = !panel.hidden;
@@ -1258,6 +1285,7 @@ function bindEvents() {
   $("#competitor-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#competitor-page-import").addEventListener("click", () => $("#competitor-page-file").click());
   $("#competitor-page-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
+  $("#check-competitors-page").addEventListener("click", checkCompetitors);
   $("#competitor-page-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     try {
