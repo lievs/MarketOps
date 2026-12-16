@@ -14,7 +14,7 @@
           <div class="brand-mark" aria-hidden="true">M</div>
           <div>
             <strong>MarketOps</strong>
-            <span>Цифровая команда</span>
+            <span>Операционный кабинет</span>
           </div>
         </div>
 
@@ -88,21 +88,21 @@
               </article>
               <article class="panel panel-wide">
                 <div class="panel-header">
-                  <div><span class="eyebrow">Автоматизация</span><h2>Цифровая команда</h2></div>
+              <div><span class="eyebrow">Контроль</span><h2>Рабочий контур</h2></div>
                 </div>
-                <div class="workplaces" id="workplaces"></div>
+                <p class="panel-copy">Показатели рассчитываются по подключённым кабинетам и настройкам ниже. Система собирает факты, отмечает отклонения и готовит решения к согласованию.</p><span id="workplaces" hidden></span>
               </article>
             </div>
           </section>
 
-          <section class="view" id="view-agents">
+          <section class="view" id="view-agents" hidden>
             <div class="section-intro">
               <div><span class="eyebrow">Профессиональный менеджер</span><h2>Менеджер по маркетплейсам</h2><p>Один рабочий контур следит за продажами, остатками, рекламой, конкурентами и ежедневными отклонениями по вашему ТЗ.</p></div>
               <div class="header-actions"><button class="secondary-button" id="run-agents">Обновить правила</button><button class="primary-button" id="run-ai-agents">ИИ: запустить активных</button></div>
             </div>
             <div class="agent-legend"><span><i class="legend-dot healthy"></i>Норма</span><span><i class="legend-dot attention"></i>Требует внимания</span><span><i class="legend-dot critical"></i>Критично</span><span><i class="legend-dot offline"></i>Отключён</span></div>
             <article class="panel assistant-chat-panel">
-              <div class="panel-header"><div><span class="eyebrow">Мини-чат</span><h2>Поставить задачу ИИ-сотруднику</h2></div><span class="period-chip">без внешних изменений</span></div>
+              <div class="panel-header"><div><span class="eyebrow">ИИ-помощник</span><h2>Запросить разбор показателей</h2></div><span class="period-chip">без внешних изменений</span></div>
               <p class="panel-copy">Выберите роль и опишите задачу. Например: «Сверь акты WB с продажами и выплатами за январь–октябрь 2026».</p>
               <form id="assistant-chat-form" class="assistant-chat-form"><select id="assistant-agent"><option value="">Координатор команды</option></select><textarea id="assistant-message" rows="3" placeholder="Задание для ИИ…" required></textarea><button class="primary-button" type="submit">Отправить</button></form>
               <div id="assistant-chat-messages" class="assistant-chat-messages"></div>
@@ -196,8 +196,21 @@
 
           <section class="view" id="view-ads">
             <div class="section-intro">
-              <div><span class="eyebrow">Performance</span><h2>Рекламные кампании</h2><p>Показываем эффективность кампаний отдельно от итоговой экономики товара.</p></div>
+              <div><span class="eyebrow">Performance</span><h2>Реклама</h2><p>Сводный отчёт по всем кабинетам WB и Ozon: расход, ДРР, заказы, выручка и отклонения от заданных лимитов.</p></div>
+              <div class="header-actions"><button class="secondary-button" id="ads-settings-toggle" type="button">Настроить отчёт</button></div>
             </div>
+            <article class="panel section-settings" id="ads-settings-panel" hidden>
+              <div class="panel-header"><div><span class="eyebrow">Настройки отчёта</span><h2>Лимиты рекламного контроля</h2></div><span class="period-chip">применяются ко всем кабинетам</span></div>
+              <form id="ads-settings-form" class="inline-settings">
+                <label>Период отчёта<select id="ads-report-period"><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="7d" selected>Последние 7 дней</option><option value="30d">Последние 30 дней</option></select></label>
+                <label>Макс. ДРР, %<input id="ads-max-drr" type="number" min="0" max="100" step="0.5"></label>
+                <label>Мин. CTR, %<input id="ads-min-ctr" type="number" min="0" max="100" step="0.1"></label>
+                <label>Мин. остаток, шт.<input id="ads-min-stock" type="number" min="0" step="1"></label>
+                <label class="check-row"><input id="ads-show-paused" type="checkbox" checked> Показывать остановленные РК</label>
+                <button class="primary-button" type="submit">Сохранить настройки</button>
+              </form>
+              <p class="panel-copy">Отчёт объединяет все активные подключения. Строки без рекламных данных помечаются как «нет источника», а не заменяются оценками.</p>
+            </article>
             <div class="ad-summary" id="ad-summary"></div>
             <div class="table-card">
               <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th>Расход</th><th>CTR</th><th>Конверсия</th><th>CPO</th><th>ДРР</th><th>ROAS</th></tr></thead><tbody id="ads-table"></tbody></table></div>
@@ -357,7 +370,7 @@
                 <div class="panel-header"><div><span class="eyebrow">Расписание</span><h2>Фоновая работа</h2></div><label class="switch"><input id="automation-enabled" type="checkbox"><span class="switch-track"></span></label></div>
                 <form id="automation-form" class="settings-form">
                   <label class="form-field">Синхронизация кабинетов, минут<input id="sync-interval" type="number" min="15" max="1440" step="5"></label>
-                  <label class="form-field">Запуск агентов, минут<input id="agent-interval" type="number" min="5" max="1440" step="5"></label>
+                  <label class="form-field">Период контрольного анализа, минут<input id="agent-interval" type="number" min="5" max="1440" step="5"></label>
                   <button class="primary-button" type="submit">Сохранить расписание</button>
                 </form>
                 <div class="system-status" id="system-status"></div>
@@ -372,11 +385,11 @@
                   <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1"></label>
                   <button class="primary-button" type="submit">Сохранить лимиты</button>
                 </form>
-                <p class="panel-copy">Цена корзины и доля главной проверяются только там, где рекламный API возвращает эти поля. Отсутствующие данные агент помечает, а не восстанавливает догадками.</p>
+                  <p class="panel-copy">Цена корзины и доля главной проверяются только там, где рекламный API возвращает эти поля. Отсутствующие данные помечаются как недоступные.</p>
               </article>
               <article class="panel">
                 <div class="panel-header"><div><span class="eyebrow">Безопасность</span><h2>Исполнение действий</h2></div><label class="switch" title="Разрешить только ручное выполнение после согласования"><input id="execution-enabled" type="checkbox"><span class="switch-track"></span></label></div>
-                <p class="panel-copy">Эта версия не принимает решения самостоятельно: агенты только анализируют и формируют рекомендации. Внешнее действие возможно только после ручного согласования пользователем и записывается в журнал.</p>
+                <p class="panel-copy">Система не принимает решения самостоятельно: она анализирует данные и формирует рекомендации. Внешнее действие возможно только после ручного согласования пользователем и записывается в журнал.</p>
                 <form id="execution-policy-form" class="settings-form">
                   <label class="form-field">Максимальное изменение цены, %<input id="max-price-change" type="number" min="1" max="50"></label>
                   <label class="form-field">Лимит рекламного расхода в день, ₽<input id="max-ad-spend" type="number" min="0" step="100"></label>
@@ -395,7 +408,7 @@
                 </form>
               </article>
               <article class="panel ai-settings-panel">
-                <div class="panel-header"><div><span class="eyebrow">Интеллект агентов</span><h2>OpenAI</h2></div><span class="period-chip" id="openai-status">не подключён</span></div>
+                <div class="panel-header"><div><span class="eyebrow">ИИ-анализ</span><h2>OpenAI</h2></div><span class="period-chip" id="openai-status">не подключён</span></div>
                 <p class="panel-copy">Подключите подписку ChatGPT без API-ключа или используйте собственный API-ключ. Каждый сотрудник получает отдельный контекст и возвращает структурированный разбор.</p>
                 <section class="chatgpt-connect-card">
                   <div><strong>Подписка ChatGPT</strong><p id="chatgpt-account">Не подключена</p></div>

@@ -142,6 +142,8 @@ function renderPermissionState() {
   $("#open-connection-form").disabled = !canManageConnections;
   $("#open-market-candidate").disabled = !hasPermission("approve");
   $("#import-market-file").disabled = !hasPermission("approve");
+  const adsSettingsForm = $("#ads-settings-form");
+  if (adsSettingsForm) adsSettingsForm.querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#clear-market-demo").disabled = !canManageSettings;
   $("#market-profile-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#choose-file").disabled = !canManageConnections;
@@ -159,15 +161,14 @@ function formatDate(value) {
 
 function renderHero() {
   const { summary } = state.dashboard;
-  const activeAgents = state.dashboard.agents.filter((agent) => agent.enabled).length;
   const message = summary.urgentActions
-    ? `${activeAgents} цифровых сотрудников контролируют WB и Ozon. Найдено ${summary.urgentActions} срочных решений.`
-    : `${activeAgents} цифровых сотрудников работают штатно. Срочных отклонений по WB и Ozon не найдено.`;
+    ? `По подключённым кабинетам найдено ${summary.urgentActions} срочных отклонений. Проверьте рекомендации и подтвердите решения.`
+    : "По подключённым кабинетам срочных отклонений не найдено. Показатели обновляются по расписанию.";
   const score = Math.max(0, Math.min(100, 100 - summary.urgentActions * 11 - (summary.activeActions - summary.urgentActions) * 3));
   const dataMode = state.dashboard.dataMode;
   const sourceMessage = dataMode === "live" ? "Рабочие данные API" : dataMode === "import" ? "Рабочие данные импорта" : dataMode === "mixed" ? "Смешаны рабочие и демонстрационные источники" : "Сейчас показан демонстрационный кабинет";
   $("#hero").innerHTML = `
-    <div class="hero-content"><span class="eyebrow">Единый центр WB + Ozon</span><h2>${summary.urgentActions ? "Цифровая команда нашла отклонения" : "Все кабинеты работают стабильно"}</h2><p>${escapeHtml(message)}</p><span class="hero-data-mode ${escapeHtml(dataMode)}">${escapeHtml(sourceMessage)}</span></div>
+    <div class="hero-content"><span class="eyebrow">Единый центр WB + Ozon</span><h2>${summary.urgentActions ? "Найдены отклонения" : "Все кабинеты работают стабильно"}</h2><p>${escapeHtml(message)}</p><span class="hero-data-mode ${escapeHtml(dataMode)}">${escapeHtml(sourceMessage)}</span></div>
     <div class="hero-score"><strong>${score}</strong><span>индекс контроля из 100</span></div>`;
 }
 
@@ -215,7 +216,9 @@ function renderStock() {
 }
 
 function renderWorkplaces() {
-  $("#workplaces").innerHTML = state.dashboard.agents.slice(0, 4).map((agent) => `<div class="workplace"><div class="workplace-icon">${escapeHtml(agent.icon)}</div><strong>${escapeHtml(agent.role)}</strong><span>${escapeHtml(agent.description)}</span><span class="workplace-status ${agent.enabled ? "" : "offline"}">${agent.enabled ? "Активен" : "Отключён"}</span></div>`).join("");
+  const target = $("#workplaces");
+  if (!target) return;
+  target.innerHTML = "";
 }
 
 function renderAgents() {
@@ -559,6 +562,13 @@ function renderAds() {
     ["Рекламные заказы", number.format(totalOrders)],
     ["Целевой ДРР", `≤ ${state.dashboard.settings.targetDrr}%`]
   ].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  const settings = state.dashboard.settings || {};
+  const adsMaxDrr = $("#ads-max-drr");
+  const adsMinCtr = $("#ads-min-ctr");
+  const adsMinStock = $("#ads-min-stock");
+  if (adsMaxDrr) adsMaxDrr.value = settings.targetDrr ?? 14;
+  if (adsMinCtr) adsMinCtr.value = settings.minCtr ?? 2;
+  if (adsMinStock) adsMinStock.value = settings.minStockUnits ?? 10;
   $("#ads-table").innerHTML = campaigns.map((campaign) => {
     const badDrr = campaign.metrics.drr !== null && campaign.metrics.drr > state.dashboard.settings.targetDrr * 1.25;
     return `<tr><td class="product-cell"><strong>${escapeHtml(campaign.name)} <span class="marketplace-badge ${campaign.marketplace === "ozon" ? "ozon" : ""}">${campaign.marketplace === "ozon" ? "Ozon" : "WB"}</span></strong><span>${escapeHtml(campaign.id)} · ${escapeHtml(campaign.sku)}</span></td><td><span class="campaign-status ${campaign.status === "active" ? "" : "paused"}">${campaign.status === "active" ? "Активна" : "Пауза"}</span></td><td>${money.format(campaign.spend)}</td><td>${campaign.metrics.ctr ?? "—"}%</td><td>${campaign.metrics.conversion ?? "—"}%</td><td>${campaign.metrics.cpo === null ? "—" : money.format(campaign.metrics.cpo)}</td><td><span class="metric-status ${badDrr ? "bad" : ""}">${campaign.metrics.drr ?? "—"}%</span></td><td>${campaign.metrics.roas ?? "—"}</td></tr>`;
@@ -956,6 +966,19 @@ async function saveAiSettings(event) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function saveAdsSettings(event) {
+  event.preventDefault();
+  try {
+    state.dashboard = await api("/api/settings/control-limits", { method: "PATCH", body: JSON.stringify({
+      targetDrr: Number($("#ads-max-drr").value),
+      minCtr: Number($("#ads-min-ctr").value),
+      minStockUnits: Number($("#ads-min-stock").value)
+    }) });
+    renderAll();
+    showToast("Настройки рекламного отчёта сохранены");
+  } catch (error) { showToast(error.message, "error"); }
+}
+
 async function sendAssistantTask(event) {
   event.preventDefault();
   const message = $("#assistant-message").value.trim();
@@ -1205,6 +1228,11 @@ function bindEvents() {
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
   $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#ads-settings-toggle").addEventListener("click", () => {
+    const panel = $("#ads-settings-panel");
+    panel.hidden = !panel.hidden;
+  });
+  $("#ads-settings-form").addEventListener("submit", saveAdsSettings);
   $("#run-agents").addEventListener("click", async () => {
     try { state.dashboard = await api("/api/agents/run", { method: "POST" }); renderAll(); showToast("Все активные агенты завершили анализ"); }
     catch (error) { showToast(error.message, "error"); }
