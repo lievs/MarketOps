@@ -725,7 +725,7 @@ function renderSystem() {
     try { state.dashboard = await api(`/api/operations/${resource}`, { method: "POST", body: JSON.stringify(body) }); form.reset(); renderAll(); showToast("Запись сохранена"); }
     catch (error) { showToast(error.message, "error"); }
   };
-  $("#competitor-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "competitors", { name: $("#competitor-name").value.trim(), url: $("#competitor-url").value.trim(), price: Number($("#competitor-price").value) || null }); };
+  $("#operations-competitor-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "competitors", { name: $("#operations-competitor-name").value.trim(), url: $("#operations-competitor-url").value.trim(), price: Number($("#operations-competitor-price").value) || null }); };
   $("#launch-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "launches", { name: $("#launch-name").value.trim(), budget: Number($("#launch-budget").value) || 0, status: $("#launch-status").value }); };
   $("#supplier-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "suppliers", { name: $("#supplier-name").value.trim(), contact: $("#supplier-contact").value.trim(), moq: Number($("#supplier-moq").value) || 0 }); };
   $("#compliance-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "compliance", { title: $("#compliance-title").value.trim(), expiresAt: $("#compliance-expires").value || null, sku: $("#compliance-sku").value.trim() }); };
@@ -773,7 +773,7 @@ async function addCompetitor(event) {
   event.preventDefault();
   try {
     state.dashboard = await api("/api/competitors", { method: "POST", body: JSON.stringify({ name: $("#competitor-name").value.trim(), url: $("#competitor-url").value.trim() }) });
-    $("#competitor-form").reset(); renderAll(); showToast("Конкурент добавлен");
+    event.currentTarget.reset(); renderAll(); showToast("Конкурент добавлен");
   } catch (error) { showToast(error.message, "error"); }
 }
 
