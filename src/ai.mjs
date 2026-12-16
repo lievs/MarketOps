@@ -291,7 +291,7 @@ function buildContext(agent, dashboard, session = null) {
     "reviews-manager": ["communications"],
     "operations-manager": ["portfolio"]
   }[agent.id] || ["portfolio"];
-  const productLimit = agent.id === "operations-manager" ? 8 : 20;
+  const productLimit = agent.id === "operations-manager" ? 8 : agent.id === "content-manager" ? 8 : 20;
   const products = scopes.includes("products") ? [...(dashboard.products || [])]
     .sort((a, b) => Number(b.current?.revenue || 0) - Number(a.current?.revenue || 0))
     .slice(0, productLimit)
@@ -350,6 +350,7 @@ export async function analyzeAgentWithAI({ apiKey, accessToken, provider = "api"
     "Если данных недостаточно, используйте status=insufficient_data, перечислите ограничения и предложите сбор данных.",
     "Не выдавайте корреляцию за доказанную причину. Формулируйте проверяемые гипотезы.",
     "Действия, меняющие цены, рекламу, карточки, поставки или внешние системы, помечайте requiresApproval=true.",
+    agent.id === "content-manager" ? "Для контент-анализа используйте максимум 5 evidence и 5 actions, формулируйте каждое поле кратко." : "",
     "Уверенность confidence задавайте от 0 до 1. Ответьте по заданной JSON-схеме на русском языке."
   ].join("\n");
   const response = await createResponse({
@@ -358,7 +359,7 @@ export async function analyzeAgentWithAI({ apiKey, accessToken, provider = "api"
     provider,
     model,
     structured: true,
-    maxOutputTokens: 5000,
+    maxOutputTokens: 10000,
     input: [
       { role: "developer", content: instructions },
       { role: "user", content: `Проведите подробный рабочий анализ. Контекст:\n${JSON.stringify(context)}` }
