@@ -58,6 +58,18 @@ function outputText(response) {
   throw new Error(response.status === "incomplete" ? "ИИ не завершил ответ. Повторите запуск." : "OpenAI вернул пустой ответ.");
 }
 
+function parseStructuredJson(text) {
+  const raw = String(text || "").trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/i, "").trim();
+  try { return JSON.parse(raw); } catch (firstError) {
+    const start = raw.indexOf("{");
+    const end = raw.lastIndexOf("}");
+    if (start >= 0 && end > start) {
+      try { return JSON.parse(raw.slice(start, end + 1)); } catch { /* preserve the useful original parse error */ }
+    }
+    throw firstError;
+  }
+}
+
 async function readEventStream(response) {
   const decoder = new TextDecoder();
   let buffer = "";
@@ -346,13 +358,14 @@ export async function analyzeAgentWithAI({ apiKey, accessToken, provider = "api"
     provider,
     model,
     structured: true,
+    maxOutputTokens: 5000,
     input: [
       { role: "developer", content: instructions },
       { role: "user", content: `Проведите подробный рабочий анализ. Контекст:\n${JSON.stringify(context)}` }
     ]
   });
   let result;
-  try { result = JSON.parse(outputText(response)); }
+  try { result = parseStructuredJson(outputText(response)); }
   catch (error) { throw new Error(`Не удалось разобрать структурированный ответ ИИ: ${error.message}`); }
   result.confidence = Math.max(0, Math.min(1, Number(result.confidence) || 0));
   return {
