@@ -286,8 +286,8 @@ async function getWbSales(credentials, bounds) {
   const base = "https://statistics-api.wildberries.ru/api/v1/supplier";
   const query = `dateFrom=${encodeURIComponent(isoDate(bounds.previousStart))}&flag=0`;
   const [orders, sales] = await Promise.all([
-    requestJson(`${base}/orders?${query}`, { method: "GET", headers: wbHeaders(credentials) }),
-    requestJson(`${base}/sales?${query}`, { method: "GET", headers: wbHeaders(credentials) })
+    requestJson(`${base}/orders?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 }),
+    requestJson(`${base}/sales?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 })
   ]);
   const current = new Map();
   const previous = new Map();
