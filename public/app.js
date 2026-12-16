@@ -738,8 +738,14 @@ function renderSystem() {
   const openai = state.dashboard.integrations?.openai || {};
   $("#openai-status").textContent = openai.connected ? `${openai.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · ${openai.model}` : "не подключён";
   $("#openai-model").value = openai.model || "gpt-6.2-astra";
-  const lunaOption = `<option value="gpt-5.6-luna">Luna 5.6 · ChatGPT</option>`;
-  $("#openai-model-options").innerHTML = lunaOption + (openai.models || []).map((model) => `<option value="${escapeHtml(model.slug)}">${escapeHtml(model.name)}</option>`).join("");
+  const knownModels = [
+    ["gpt-5.6-sol", "GPT-5.6-Sol"], ["gpt-5.6-luna", "GPT-5.6-Luna"], ["gpt-5.6-terra", "GPT-5.6-Terra"],
+    ["gpt-6.2-sol", "GPT-6.2-Sol"], ["gpt-6.2-astra", "GPT-6.2-Astra"], ["gpt-6.1-terra", "GPT-6.1-Terra"],
+    ["gpt-6.1-sol", "GPT-6.1-Sol"], ["gpt-6-astra", "GPT-6-Astra"], ["gpt-6-sol", "GPT-6-Sol"], ["gpt-6-luna", "GPT-6-Luna"]
+  ];
+  const models = new Map(knownModels);
+  (openai.models || []).forEach((model) => models.set(model.slug, model.name));
+  $("#openai-model-options").innerHTML = [...models.entries()].map(([slug, name]) => `<option value="${escapeHtml(slug)}">${escapeHtml(name)}</option>`).join("");
   $("#ai-provider").value = openai.provider || "auto";
   $("#chatgpt-account").textContent = openai.chatgptConnected ? `${openai.account?.name || openai.account?.email || "Аккаунт OpenAI"} · разрешено использование подписки` : "Не подключена";
   $("#connect-chatgpt").textContent = openai.chatgptConnected ? "Переподключить ChatGPT" : "Продолжить с ChatGPT";
