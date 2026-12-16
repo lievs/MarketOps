@@ -53,6 +53,7 @@ function renderAll() {
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
   $("#nav-competitor-count").textContent = data.operations?.competitors?.length || 0;
+  $("#nav-journal-count").textContent = data.activity?.length || 0;
   renderActiveUser();
   renderHero();
   renderKpis();
@@ -62,6 +63,7 @@ function renderAll() {
   renderStock();
   renderWorkplaces();
   renderAgents();
+  renderAssistantChat();
   renderActions();
   renderMarketRadar();
   renderProducts();
@@ -69,12 +71,31 @@ function renderAll() {
   renderAds();
   renderConnections();
   renderSystem();
+  renderJournal();
   renderCompetitors();
   renderFinance();
   renderSupply();
   renderCommunications();
   renderDailyReport();
+  renderReconciliation();
   renderPermissionState();
+}
+
+function renderAssistantChat() {
+  const agents = state.dashboard.agents || [];
+  $("#assistant-agent").innerHTML = `<option value="">Координатор команды</option>` + agents.map((agent) => `<option value="${escapeHtml(agent.id)}">${escapeHtml(agent.role)}${agent.enabled ? "" : " · отключён"}</option>`).join("");
+  const messages = state.dashboard.assistantMessages || [];
+  $("#assistant-chat-messages").innerHTML = messages.length ? messages.slice(-8).map((item) => `<div class="assistant-message ${item.role === "user" ? "user" : "assistant"}"><strong>${item.role === "user" ? "Вы" : "ИИ-сотрудник"}</strong><p>${escapeHtml(item.content).replace(/\n/g, "<br>")}</p><small>${formatDate(item.at)}</small></div>`).join("") : `<div class="empty-state">История мини-чата появится после первого задания.</div>`;
+}
+
+function renderJournal() {
+  const typeLabels = { sync: "Синхронизация", agents: "Агенты", ai: "ИИ", system: "Система", market: "Рынок", execution: "Исполнение", notification: "Уведомления", security: "Безопасность", finance: "Финансы" };
+  const activity = state.dashboard.activity || [];
+  const target = $("#activity-list");
+  if (target) target.innerHTML = activity.length ? activity.map((entry) => `<div class="activity-item ${entry.status || "success"}"><i></i><div><strong>${escapeHtml(entry.title)}</strong><p>${escapeHtml(entry.detail || "")}</p></div><div class="activity-time"><span>${typeLabels[entry.type] || escapeHtml(entry.type)}</span><time>${formatDate(entry.at)}</time></div></div>`).join("") : `<div class="empty-state">Журнал пока пуст.</div>`;
+  const changes = state.dashboard.changeJournal || [];
+  const changesTarget = $("#journal-change-list");
+  if (changesTarget) changesTarget.innerHTML = changes.length ? changes.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)}</p></div></div>`).join("") : `<div class="empty-state">Изменений пока нет.</div>`;
 }
 
 function renderCompetitors() {
@@ -708,9 +729,6 @@ function renderSystem() {
   $("#launch-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "launches", { name: $("#launch-name").value.trim(), budget: Number($("#launch-budget").value) || 0, status: $("#launch-status").value }); };
   $("#supplier-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "suppliers", { name: $("#supplier-name").value.trim(), contact: $("#supplier-contact").value.trim(), moq: Number($("#supplier-moq").value) || 0 }); };
   $("#compliance-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "compliance", { title: $("#compliance-title").value.trim(), expiresAt: $("#compliance-expires").value || null, sku: $("#compliance-sku").value.trim() }); };
-  const typeLabels = { sync: "Синхронизация", agents: "Агенты", ai: "ИИ", system: "Система", market: "Рынок", execution: "Исполнение", notification: "Уведомления", security: "Безопасность" };
-  const activity = state.dashboard.activity || [];
-  $("#activity-list").innerHTML = activity.length ? activity.map((entry) => `<div class="activity-item ${entry.status || "success"}"><i></i><div><strong>${escapeHtml(entry.title)}</strong><p>${escapeHtml(entry.detail || "")}</p></div><div class="activity-time"><span>${typeLabels[entry.type] || escapeHtml(entry.type)}</span><time>${formatDate(entry.at)}</time></div></div>`).join("") : `<div class="empty-state">Журнал пока пуст.</div>`;
   const notifications = state.dashboard.notifications || {};
   $("#telegram-status").textContent = state.dashboard.integrations.telegram.connected ? `подключён ${state.dashboard.integrations.telegram.chatHint || ""}` : "не подключён";
   $("#telegram-urgent").checked = notifications.notifyUrgent !== false;
@@ -720,7 +738,8 @@ function renderSystem() {
   const openai = state.dashboard.integrations?.openai || {};
   $("#openai-status").textContent = openai.connected ? `${openai.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · ${openai.model}` : "не подключён";
   $("#openai-model").value = openai.model || "gpt-6.2-astra";
-  $("#openai-model-options").innerHTML = (openai.models || []).map((model) => `<option value="${escapeHtml(model.slug)}">${escapeHtml(model.name)}</option>`).join("");
+  const lunaOption = `<option value="gpt-5.6-luna">Luna 5.6 · ChatGPT</option>`;
+  $("#openai-model-options").innerHTML = lunaOption + (openai.models || []).map((model) => `<option value="${escapeHtml(model.slug)}">${escapeHtml(model.name)}</option>`).join("");
   $("#ai-provider").value = openai.provider || "auto";
   $("#chatgpt-account").textContent = openai.chatgptConnected ? `${openai.account?.name || openai.account?.email || "Аккаунт OpenAI"} · разрешено использование подписки` : "Не подключена";
   $("#connect-chatgpt").textContent = openai.chatgptConnected ? "Переподключить ChatGPT" : "Продолжить с ChatGPT";
@@ -931,6 +950,43 @@ async function saveAiSettings(event) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function sendAssistantTask(event) {
+  event.preventDefault();
+  const message = $("#assistant-message").value.trim();
+  if (!message) return;
+  const button = event.submitter;
+  if (button) { button.disabled = true; button.textContent = "ИИ отвечает…"; }
+  try {
+    state.dashboard = await api("/api/assistant/chat", { method: "POST", body: JSON.stringify({ message, agentId: $("#assistant-agent").value }) });
+    $("#assistant-message").value = "";
+    renderAll();
+    showToast("Задание передано ИИ-сотруднику");
+  } catch (error) { showToast(error.message, "error"); }
+  finally { if (button) { button.disabled = false; button.textContent = "Отправить"; } }
+}
+
+async function importWbReconciliation(file) {
+  if (!file) return;
+  try {
+    const text = await file.text();
+    const rows = file.name.toLowerCase().endsWith(".json") ? JSON.parse(text) : parseCsv(text);
+    const normalizedRows = Array.isArray(rows) ? rows : rows.rows || rows.data || [];
+    state.dashboard = await api("/api/reconciliation/wb", { method: "POST", body: JSON.stringify({ rows: normalizedRows, period: "январь–октябрь 2026", sourceName: file.name }) });
+    renderAll();
+    switchView("import");
+    showToast(`Сверено месяцев: ${state.dashboard.reconciliation?.months?.length || 0}`);
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+function renderReconciliation() {
+  const report = state.dashboard.reconciliationReports?.[0];
+  const target = $("#wb-reconciliation-result");
+  if (!target) return;
+  if (!report) { target.innerHTML = `<div class="empty-state">Отчёт появится после загрузки CSV/JSON.</div>`; return; }
+  const months = (report.months || []).map((item) => `<tr><td>${escapeHtml(item.month)}</td><td>${money.format(item.incomingBalance)}</td><td>${money.format(item.sales)}</td><td>${money.format(item.deductions)}</td><td>${money.format(item.payouts)}</td><td>${item.difference === null ? "нужен конечный баланс" : money.format(item.difference)}</td><td>${item.status === "matched" ? "совпало" : item.status === "difference" ? "расхождение" : "неполная строка"}</td></tr>`).join("");
+  target.innerHTML = `<div class="table-scroll"><table><thead><tr><th>Месяц</th><th>Входящий баланс</th><th>Продажи</th><th>Удержания</th><th>Выплаты</th><th>Разница</th><th>Статус</th></tr></thead><tbody>${months}</tbody></table></div><p class="panel-copy">Источник: ${escapeHtml(report.sourceName || "файл")} · ${formatDate(report.createdAt)}. Для подтверждения нужны оба документа: акт WB и отчёт о продажах/выплатах.</p>`;
+}
+
 async function runAllAiAgents() {
   const button = $("#run-ai-agents");
   const count = state.dashboard.agents.filter((agent) => agent.enabled).length;
@@ -1039,7 +1095,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Центр управления", agents: "Цифровые сотрудники", actions: "Действия", market: "Радар рынка", products: "Товары", content: "Карточки и SEO", ads: "Реклама", finance: "Прибыль", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", report: "Отчёт руководителя", import: "Импорт данных", connections: "Подключения", system: "Автоматизация" };
+  const titles = { overview: "Центр управления", agents: "Цифровые сотрудники", actions: "Действия", market: "Радар рынка", products: "Товары", content: "Карточки и SEO", ads: "Реклама", finance: "Прибыль", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", report: "Отчёт руководителя", journal: "Журнал работы", import: "Импорт данных", connections: "Подключения", system: "Автоматизация" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1130,6 +1186,9 @@ function bindEvents() {
     catch (error) { showToast(error.message, "error"); }
   });
   $("#run-ai-agents").addEventListener("click", runAllAiAgents);
+  $("#assistant-chat-form").addEventListener("submit", sendAssistantTask);
+  $("#choose-wb-reconciliation").addEventListener("click", () => $("#wb-reconciliation-file").click());
+  $("#wb-reconciliation-file").addEventListener("change", (event) => importWbReconciliation(event.target.files[0]));
   $("#product-search").addEventListener("input", (event) => { state.productQuery = event.target.value; renderProducts(); });
   $("#content-search").addEventListener("input", (event) => { state.contentQuery = event.target.value; state.contentLimit = 30; renderContentAudit(); });
   $("#content-status-filter").addEventListener("change", (event) => { state.contentStatus = event.target.value; state.contentLimit = 30; renderContentAudit(); });

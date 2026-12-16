@@ -78,6 +78,8 @@ export class JsonStore {
     this.state.users ||= [{ id: "owner", name: "Владелец", role: "owner", active: true }];
     this.state.activeUserId ||= this.state.users[0]?.id || "owner";
     this.state.savedReports ||= [];
+    this.state.assistantMessages ||= [];
+    this.state.reconciliationReports ||= [];
     this.state.aiSettings = { model: "gpt-6.2-astra", provider: "auto", ...this.state.aiSettings };
     this.state.marketResearch ||= createDemoState().marketResearch;
     this.state.marketResearch.candidates ||= [];
@@ -392,6 +394,20 @@ export class JsonStore {
     await this.save();
   }
 
+  async addAssistantMessage(message) {
+    this.state.assistantMessages ||= [];
+    this.state.assistantMessages.push({ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, at: new Date().toISOString(), ...message });
+    this.state.assistantMessages = this.state.assistantMessages.slice(-40);
+    await this.save();
+  }
+
+  async addReconciliationReport(report) {
+    this.state.reconciliationReports ||= [];
+    this.state.reconciliationReports.unshift({ id: `${Date.now()}-${Math.random().toString(16).slice(2)}`, createdAt: new Date().toISOString(), ...report });
+    this.state.reconciliationReports = this.state.reconciliationReports.slice(0, 30);
+    await this.save();
+  }
+
   async resetDemo() {
     this.state = ensureAgents(createDemoState());
     this.state.economics = { commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5 };
@@ -402,6 +418,8 @@ export class JsonStore {
     this.state.users = [{ id: "owner", name: "Владелец", role: "owner", active: true }, { id: "analyst", name: "Аналитик", role: "analyst", active: true }, { id: "operator", name: "Оператор", role: "operator", active: true }];
     this.state.activeUserId = "owner";
     this.state.savedReports = [];
+    this.state.assistantMessages = [];
+    this.state.reconciliationReports = [];
     this.state.changeJournal = [];
     this.state.competitorTrackers = [];
     this.state.connections = this.state.connections.map((connection) => ({

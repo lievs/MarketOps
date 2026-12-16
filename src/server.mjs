@@ -14,7 +14,7 @@ import { executeAction, previewExecution, rollbackExecution } from "./executor.m
 import { formatDailyBrief, sendTelegramAlert, sendTelegramBrief, testTelegram } from "./notifier.mjs";
 import { calculateOpportunityScenario } from "./market-intelligence.mjs";
 import { importMarketRows } from "./market-importer.mjs";
-import { analyzeAgentWithAI, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
+import { analyzeAgentWithAI, askMarketplaceAssistant, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
 import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
 import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
 import { refreshCompetitors } from "./competitor-monitor.mjs";
@@ -70,6 +70,8 @@ function dashboardPayload() {
     agents,
     automation: currentState.automation,
     activity: (currentState.activity || []).slice(0, 50),
+    assistantMessages: (currentState.assistantMessages || []).slice(-30),
+    reconciliationReports: (currentState.reconciliationReports || []).slice(0, 10),
     economics: currentState.economics,
     executionPolicy: currentState.executionPolicy,
     executions: (currentState.executions || []).slice(0, 50),
@@ -291,6 +293,44 @@ async function readJson(request) {
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
 }
 
+function moneyValue(value) {
+  if (value === null || value === undefined || value === "") return 0;
+  const parsed = Number(String(value).replace(/\s/g, "").replace(",", ".").replace(/₽|руб\.?/gi, ""));
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function firstValue(row, keys) {
+  const normalized = Object.fromEntries(Object.entries(row || {}).map(([key, value]) => [String(key).toLowerCase().replace(/[\s_()-]+/g, ""), value]));
+  for (const key of keys) {
+    const value = normalized[key.toLowerCase().replace(/[\s_()-]+/g, "")];
+    if (value !== undefined && value !== "") return value;
+  }
+  return 0;
+}
+
+function reconcileWildberriesRows(rows = []) {
+  const monthly = new Map();
+  for (const row of rows) {
+    const month = String(firstValue(row, ["month", "месяц", "period", "период"]) || "не указан").trim();
+    const entry = monthly.get(month) || { month, rows: 0, incomingBalance: 0, sales: 0, payouts: 0, deductions: 0, returns: 0, reportedClosing: null };
+    entry.rows += 1;
+    entry.incomingBalance += moneyValue(firstValue(row, ["incomingbalance", "входящийбаланс", "openingbalance", "начальныйостаток"]));
+    entry.sales += moneyValue(firstValue(row, ["sales", "salesamount", "продажи", "суммапродаж", "начисления"]));
+    entry.payouts += moneyValue(firstValue(row, ["payouts", "payments", "выплаты", "оплаты", "кперечислению"]));
+    entry.deductions += moneyValue(firstValue(row, ["deductions", "operations", "удержания", "операции", "комиссииилогистика"]));
+    entry.returns += moneyValue(firstValue(row, ["returns", "возвраты", "возврат"]));
+    const closing = firstValue(row, ["closingbalance", "конечныйбаланс", "остаток", "reportedclosing"]);
+    if (closing !== 0) entry.reportedClosing = moneyValue(closing);
+    monthly.set(month, entry);
+  }
+  const result = [...monthly.values()].map((entry) => {
+    const expectedClosing = entry.incomingBalance + entry.sales - entry.deductions - entry.returns - entry.payouts;
+    const difference = entry.reportedClosing === null ? null : Math.round((entry.reportedClosing - expectedClosing) * 100) / 100;
+    return { ...entry, expectedClosing: Math.round(expectedClosing * 100) / 100, difference, status: difference === null ? "needs_reported_closing" : Math.abs(difference) < 1 ? "matched" : "difference" };
+  });
+  return { months: result, totals: result.reduce((acc, item) => { for (const key of ["incomingBalance", "sales", "payouts", "deductions", "returns"]) acc[key] += item[key]; return acc; }, { incomingBalance: 0, sales: 0, payouts: 0, deductions: 0, returns: 0 }), limitations: ["Для окончательной сверки нужны строки акта WB и отчёта о продажах/выплатах за один и тот же период.", "Если в файле нет конечного баланса, система показывает контрольную сумму, но не объявляет акт верным или неверным."] };
+}
+
 async function resolveAiAccess() {
   const currentState = store.get();
   const settings = currentState.aiSettings || {};
@@ -349,6 +389,33 @@ async function handleApi(request, response, pathname) {
   }
   if (request.method === "GET" && pathname === "/api/dashboard") {
     return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/assistant/chat") {
+    if (!requirePermission(response, "approve")) return;
+    const body = await readJson(request);
+    const message = String(body.message || "").trim();
+    if (!message || message.length > 6000) return sendJson(response, 400, { error: "Введите задание до 6000 символов." });
+    let access;
+    try { access = await resolveAiAccess(); } catch (error) { return sendJson(response, 400, { error: error.message }); }
+    const dashboard = dashboardPayload();
+    const agent = dashboard.agents.find((item) => item.id === String(body.agentId || "")) || null;
+    try {
+      const answer = await askMarketplaceAssistant({ ...access, message, dashboard, agent });
+      await store.addAssistantMessage({ role: "user", content: message, agentId: agent?.id || null });
+      await store.addAssistantMessage({ role: "assistant", content: answer.text, agentId: agent?.id || null, model: answer.model });
+      await store.addActivity({ type: "ai", status: "success", title: `Мини-чат: ${agent?.role || "координатор"}`, detail: message.slice(0, 180) });
+      return sendJson(response, 200, { ...dashboardPayload(), assistantAnswer: answer });
+    } catch (error) { return sendJson(response, 502, { error: `ИИ не ответил: ${error.message}` }); }
+  }
+  if (request.method === "POST" && pathname === "/api/reconciliation/wb") {
+    if (!requirePermission(response, "manage_connections")) return;
+    const body = await readJson(request);
+    const rows = Array.isArray(body.rows) ? body.rows : [];
+    if (!rows.length) return sendJson(response, 400, { error: "Файл не содержит строк для сверки." });
+    const report = reconcileWildberriesRows(rows);
+    await store.addReconciliationReport({ marketplace: "wildberries", period: String(body.period || "январь–октябрь 2026"), sourceName: String(body.sourceName || "Загрузка пользователя"), ...report });
+    await store.addActivity({ type: "finance", status: "success", title: "Акт сверки WB загружен", detail: `${report.months.length} месяцев · строк: ${rows.length}` });
+    return sendJson(response, 200, { ...dashboardPayload(), reconciliation: report });
   }
   if (request.method === "POST" && pathname === "/api/market/scenario") {
     const body = await readJson(request);

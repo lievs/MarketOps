@@ -21,6 +21,20 @@
   font-size: 16px;
 }
 
+.assistant-chat-panel { margin: 18px 0; }
+.assistant-chat-form { display: grid; grid-template-columns: minmax(190px, .35fr) 1fr auto; gap: 10px; align-items: end; }
+.assistant-chat-form select, .assistant-chat-form textarea { border: 1px solid var(--line); border-radius: 10px; padding: 10px; background: var(--soft); color: var(--ink); font: inherit; }
+.assistant-chat-form textarea { resize: vertical; min-height: 72px; }
+.assistant-chat-messages { display: grid; gap: 8px; margin-top: 14px; max-height: 360px; overflow: auto; }
+.assistant-message { padding: 10px 12px; border-radius: 12px; background: var(--soft); border-left: 3px solid var(--purple); }
+.assistant-message.user { border-left-color: var(--green); }
+.assistant-message strong { font-size: .72rem; }
+.assistant-message p { margin: 5px 0; white-space: normal; font-size: .76rem; line-height: 1.5; }
+.assistant-message small { color: var(--muted); font-size: .62rem; }
+.reconciliation-panel { margin-top: 18px; }
+.reconciliation-result { margin-top: 16px; }
+.reconciliation-result table { min-width: 760px; }
+
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--soft); color: var(--ink); min-width: 320px; }
 button, input { font: inherit; }

@@ -31,6 +31,7 @@
           <button class="nav-item" data-view="communications"><span class="nav-icon">●</span>Отзывы</button>
           <button class="nav-item" data-view="competitors"><span class="nav-icon">◉</span>Конкуренты <span class="nav-count" id="nav-competitor-count">0</span></button>
           <button class="nav-item" data-view="report"><span class="nav-icon">≡</span>Отчёт руководителя</button>
+          <button class="nav-item" data-view="journal"><span class="nav-icon">▤</span>Журнал работы <span class="nav-count" id="nav-journal-count">0</span></button>
           <button class="nav-item" data-view="import"><span class="nav-icon">⇧</span>Импорт данных</button>
           <button class="nav-item" data-view="connections"><span class="nav-icon">⛓</span>Подключения</button>
           <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span>Автоматизация</button>
@@ -106,6 +107,12 @@
               <div class="header-actions"><button class="secondary-button" id="run-agents">Обновить правила</button><button class="primary-button" id="run-ai-agents">ИИ: запустить активных</button></div>
             </div>
             <div class="agent-legend"><span><i class="legend-dot healthy"></i>Норма</span><span><i class="legend-dot attention"></i>Требует внимания</span><span><i class="legend-dot critical"></i>Критично</span><span><i class="legend-dot offline"></i>Отключён</span></div>
+            <article class="panel assistant-chat-panel">
+              <div class="panel-header"><div><span class="eyebrow">Мини-чат</span><h2>Поставить задачу ИИ-сотруднику</h2></div><span class="period-chip">без внешних изменений</span></div>
+              <p class="panel-copy">Выберите роль и опишите задачу. Например: «Сверь акты WB с продажами и выплатами за январь–октябрь 2026».</p>
+              <form id="assistant-chat-form" class="assistant-chat-form"><select id="assistant-agent"><option value="">Координатор команды</option></select><textarea id="assistant-message" rows="3" placeholder="Задание для ИИ…" required></textarea><button class="primary-button" type="submit">Отправить</button></form>
+              <div id="assistant-chat-messages" class="assistant-chat-messages"></div>
+            </article>
             <div class="agents-grid" id="agents-grid"></div>
           </section>
 
@@ -308,6 +315,18 @@
               <div><strong>Вернуть демонстрационный кабинет</strong><p>Импортированные данные будут заменены демо-набором.</p></div>
               <button class="secondary-button" id="reset-demo">Восстановить демо</button>
             </div>
+            <article class="panel reconciliation-panel">
+              <div class="panel-header"><div><span class="eyebrow">Финансовая сверка</span><h2>Акты сверки Wildberries</h2></div><span class="period-chip">январь–октябрь 2026</span></div>
+              <p class="panel-copy">Загрузите CSV или JSON с помесячными строками акта. MarketOps сопоставит входящий баланс, продажи, удержания, возвраты и выплаты, а расхождения покажет отдельно.</p>
+              <input id="wb-reconciliation-file" type="file" accept=".csv,.json,text/csv,application/json" hidden><div class="form-buttons"><button class="secondary-button" id="choose-wb-reconciliation" type="button">Загрузить акт / отчёт</button><a class="secondary-button" href="data:text/csv;charset=utf-8,month%2CincomingBalance%2Csales%2Cdeductions%2Creturns%2Cpayouts%2CclosingBalance%0A2026-01%2C0%2C0%2C0%2C0%2C0%2C0" download="wb-reconciliation-template.csv">Скачать шаблон</a></div>
+              <div id="wb-reconciliation-result" class="reconciliation-result"></div>
+            </article>
+          </section>
+
+          <section class="view" id="view-journal">
+            <div class="section-intro"><div><span class="eyebrow">Аудит действий</span><h2>Журнал работы</h2><p>Все синхронизации, задания ИИ, изменения кабинетов и уведомления собраны в отдельном разделе.</p></div></div>
+            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">События системы</span><h2>Последние 50 событий</h2></div><span class="period-chip">только чтение</span></div><div class="activity-list" id="activity-list"></div></article>
+            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Изменения API</span><h2>Было → стало</h2></div><span class="period-chip">снимки кабинета</span></div><div class="execution-list" id="journal-change-list"></div></article>
           </section>
 
           <section class="view" id="view-connections">
@@ -347,10 +366,6 @@
                   <button class="primary-button" type="submit">Сохранить расписание</button>
                 </form>
                 <div class="system-status" id="system-status"></div>
-              </article>
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Аудит</span><h2>Журнал работы</h2></div><span class="period-chip">последние 50 событий</span></div>
-                <div class="activity-list" id="activity-list"></div>
               </article>
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Контролёр кабинетов</span><h2>Допустимые лимиты</h2></div><span class="period-chip">применяются ко всем кабинетам</span></div>
@@ -393,7 +408,8 @@
                 </section>
                 <form id="ai-provider-form" class="settings-form compact-settings">
                   <label class="form-field">Источник ИИ<select id="ai-provider"><option value="auto">Автоматически</option><option value="chatgpt">Подписка ChatGPT</option><option value="api">OpenAI API</option></select></label>
-                  <label class="form-field">Модель<input id="openai-model" list="openai-model-options" autocomplete="off" value="gpt-6.2-astra"><datalist id="openai-model-options"></datalist></label>
+                  <label class="form-field">Модель<input id="openai-model" list="openai-model-options" autocomplete="off" value="gpt-6.2-astra"><datalist id="openai-model-options"><option value="gpt-5.6-luna">Luna 5.6 · ChatGPT</option></datalist></label>
+                  <p class="form-hint">Для Luna 5.6 укажите <code>gpt-5.6-luna</code> и выберите источник «Подписка ChatGPT». Доступность модели определяется вашим аккаунтом.</p>
                   <div class="form-buttons"><button class="secondary-button" type="submit" id="save-ai-settings">Сохранить источник и модель</button></div>
                 </form>
                 <details class="api-key-details"><summary>Подключение через отдельный API-ключ</summary>
@@ -465,7 +481,7 @@
         <form id="connection-form">
           <label class="form-field">Площадка<select id="connection-marketplace" name="marketplace"><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></label>
           <label class="form-field">Название кабинета<input id="connection-label" name="label" placeholder="Например, Основной магазин" /></label>
-          <div id="wb-credentials"><label class="form-field">API-токен Wildberries<input id="wb-token" name="token" type="password" autocomplete="off" placeholder="Вставьте токен категории аналитики" /></label></div>
+          <div id="wb-credentials"><label class="form-field">API-токен Wildberries<input id="wb-token" name="token" type="password" autocomplete="off" placeholder="Вставьте токен категории аналитики" /></label><p class="form-hint">Для полного кабинета создайте токен с доступом к категориям: <strong>Контент</strong>, <strong>Аналитика и статистика</strong>, <strong>Продвижение</strong>, <strong>Отзывы</strong> и <strong>Финансы</strong>. Для чтения достаточно прав просмотра; изменение ставок/цен потребует отдельного права и всё равно остаётся под согласованием.</p></div>
           <div id="ozon-credentials" hidden>
             <label class="form-field">Seller API · Client ID<input id="ozon-client-id" name="clientId" autocomplete="off" /></label>
             <label class="form-field">Seller API · API-ключ<input id="ozon-api-key" name="apiKey" type="password" autocomplete="off" /></label>

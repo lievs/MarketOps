@@ -232,6 +232,25 @@ export async function testOpenAI({ apiKey, model = DEFAULT_AI_MODEL }) {
   return { ok: true, model };
 }
 
+export async function askMarketplaceAssistant({ apiKey, accessToken, provider = "api", model = DEFAULT_AI_MODEL, message, dashboard, agent }) {
+  const context = {
+    dataMode: dashboard?.dataMode,
+    summary: dashboard?.summary,
+    dailyBrief: dashboard?.dailyBrief,
+    products: (dashboard?.products || []).slice(0, 40).map((item) => ({ sku: item.sku, name: item.name, category: item.category, current: item.current, stock: item.stock, marketplace: item.marketplace })),
+    agents: (dashboard?.agents || []).map((item) => ({ id: item.id, role: item.role, enabled: item.enabled, situation: item.currentSituation })),
+    selectedAgent: agent ? { id: agent.id, role: agent.role, responsibilities: agent.responsibilities, situation: agent.currentSituation } : null
+  };
+  const response = await createResponse({
+    apiKey, accessToken, provider, model, maxOutputTokens: 2200,
+    input: [
+      { role: "developer", content: "Вы — координатор цифровых сотрудников MarketOps для Wildberries и Ozon. Отвечайте по-русски. Разбирайте запрос на проверяемые шаги, указывайте какие файлы/API-данные нужны, не выдавайте оценки за факты. Если нужно назначить работу, начните ответ с одной строки вида «Назначение: <роль>». Для актов сверки объясняйте помесячное сопоставление входящего баланса, продаж, удержаний, выплат, возвратов и конечного баланса; расхождение показывайте формулой и суммой. Никаких внешних изменений без согласования пользователя." },
+      { role: "user", content: `Запрос пользователя:\n${String(message || "").trim()}\n\nКонтекст кабинета:\n${JSON.stringify(context)}` }
+    ]
+  });
+  return { text: outputText(response), provider, model, generatedAt: new Date().toISOString() };
+}
+
 function compactProduct(product) {
   return {
     marketplace: product.marketplace,
