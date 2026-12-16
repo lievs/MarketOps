@@ -310,12 +310,11 @@ export async function fetchWildberriesFinanceReport(credentials, { from, to }) {
   const rows = [];
   let rrdid = 0;
   for (let page = 0; page < 30; page += 1) {
-    const params = new URLSearchParams({ dateFrom: from, dateTo: to, limit: "100000", rrdid: String(rrdid) });
-    const body = await requestJson(`https://statistics-api.wildberries.ru/api/v5/supplier/reportDetailByPeriod?${params}`, { method: "GET", headers: wbHeaders(credentials) });
+    const body = await requestJson("https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed", { method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({ dateFrom: from, dateTo: to, period: "daily", limit: 100000, rrdId: rrdid }) });
     const batch = reportRows(body);
     rows.push(...batch);
-    if (batch.length < 100000) break;
-    const next = Number(batch.at(-1)?.rrd_id || batch.at(-1)?.rrdid || 0);
+    if (!batch.length) break;
+    const next = Number(batch.at(-1)?.rrdId || batch.at(-1)?.rrd_id || batch.at(-1)?.rrdid || 0);
     if (!next || next === rrdid) break;
     rrdid = next;
   }
@@ -340,7 +339,7 @@ export async function fetchWildberriesFinanceReport(credentials, { from, to }) {
     item.rows += 1;
     months.set(month, item);
   }
-  return { rows: rows.length, months: [...months.values()].map((item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "number" ? Math.round(value * 100) / 100 : value]))), source: "wb-reportDetailByPeriod" };
+  return { rows: rows.length, months: [...months.values()].map((item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "number" ? Math.round(value * 100) / 100 : value]))), source: "wb-finance-detailed-sales-report" };
 }
 
 async function getWbReviews(credentials) {
