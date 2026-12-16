@@ -601,7 +601,7 @@ function renderContentAudit() {
       ${row.primaryIssue ? `<div class="content-primary"><span>Главный диагноз</span><strong>${escapeHtml(row.primaryIssue.name)}</strong><p>${escapeHtml(row.primaryIssue.problem)}</p></div>` : ""}
       ${row.issues.length ? `<div class="content-issue-grid">${issueCards}</div>` : `<p class="content-ok">Проверенные элементы карточки соответствуют ориентирам. Не меняйте несколько факторов одновременно.</p>`}
       ${row.unknown.length ? `<details class="content-unknowns"><summary>Каких данных не хватает (${row.unknown.length})</summary>${unknownCards}</details>` : ""}
-      <details class="content-seo-plan"><summary>SEO-план и эксперимент</summary><div class="content-plan-grid"><section><h4>Гипотезы первопричины</h4><ul>${causes}</ul><h4>План проверки</h4><p>${escapeHtml(row.diagnosis.experiment)}</p></section><section><h4>Вариант названия</h4><p>${escapeHtml(row.diagnosis.recommendedTitle)}</p><h4>Кластеры для проработки</h4><p>${row.diagnosis.missingClusters.map(escapeHtml).join(" · ")}</p></section></div></details>
+      <details class="content-seo-plan"><summary>SEO-план и эксперимент</summary><div class="content-plan-grid"><section><h4>Гипотезы первопричины</h4><ul>${causes}</ul><h4>План проверки</h4><p>${escapeHtml(row.diagnosis.experiment)}</p></section><section><h4>Вариант названия</h4><p>${row.diagnosis.recommendedTitle ? escapeHtml(row.diagnosis.recommendedTitle) : "Нет безопасного варианта: нужны подтверждённые характеристики товара."}</p><h4>Кластеры для проработки</h4><p>${row.diagnosis.missingClusters.map(escapeHtml).join(" · ")}</p></section></div></details>
     </article>`;
   }).join("") || `<div class="empty-state">По заданным фильтрам карточки не найдены.</div>`;
 }

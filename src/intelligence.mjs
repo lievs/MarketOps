@@ -136,9 +136,14 @@ function keywordPlan(product) {
 }
 
 function recommendedTitle(product) {
-  const category = product.content?.category || "товар";
-  const brand = product.content?.brand ? `${product.content.brand} · ` : "";
-  const title = `${brand}${product.name} — ${keywordPlan(product)[2]}, ${String(category).toLowerCase()}`;
+  const content = product.content || {};
+  const current = String(product.name || "").trim();
+  const source = [content.brand, content.category, content.material, content.gender, content.season, content.fit, content.usage]
+    .map((value) => String(value || "").trim()).filter(Boolean);
+  const currentWords = new Set(current.toLowerCase().split(/[^а-яa-z0-9]+/i).filter((word) => word.length > 2));
+  const additions = source.filter((value) => value.toLowerCase().split(/[^а-яa-z0-9]+/i).some((word) => word.length > 2 && !currentWords.has(word)));
+  if (!additions.length) return null;
+  const title = `${current} · ${additions.slice(0, 2).join(" · ")}`;
   return title.length <= 120 ? title : title.slice(0, 117).trimEnd() + "…";
 }
 
@@ -152,7 +157,7 @@ function buildContentAudit(state, analysis) {
       contentCheck({ id: "title", name: "Название", known: Boolean(product.name), pass: titleLength >= 40 && titleLength <= 120, severity: "soon", weight: 1.5,
         evidence: `${titleLength} символов; рабочий диапазон для диагностики — 40–120.`,
         problem: titleLength < 40 ? "Название слишком короткое: не раскрывает тип товара, ключевую характеристику и сценарий использования." : "Название перегружено: ключевой смысл может теряться и хуже читаться в выдаче.",
-        recommendation: `Пересобрать название без переспама. Вариант для проверки: «${recommendedTitle(product)}».`, impact: "Поисковая релевантность и CTR", verification: "Сравнить показы, CTR и позиции 14 дней до/после." }),
+        recommendation: recommendedTitle(product) ? `Пересобрать название без переспама. Вариант только из подтверждённых полей: «${recommendedTitle(product)}».` : "Не менять название автоматически: в карточке нет подтверждённых характеристик, которые можно безопасно добавить. Сначала заполнить материал, сезон, посадку или сценарий использования.", impact: "Поисковая релевантность и CTR", verification: "Сравнить показы, CTR и позиции 14 дней до/после." }),
       contentCheck({ id: "identifier", name: "Связка идентификаторов", known: true, pass: Boolean(product.nmId || product.productId), severity: "urgent", weight: 1,
         evidence: product.nmId || product.productId ? `ID карточки: ${product.nmId || product.productId}.` : "nmID / product_id отсутствует.",
         problem: "Без ID нельзя надёжно связать карточку с рекламой, заказами и изменениями контента.", recommendation: "Обновить каталог через API или добавить ID карточки в импорт.", impact: "Достоверность аналитики", verification: "ID однозначно связывается с SKU и кабинетом." }),
