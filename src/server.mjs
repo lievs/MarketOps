@@ -428,7 +428,7 @@ async function handleApi(request, response, pathname) {
             report.finance = finance;
             report.comparison = compareReconciliationMonths(report.months, finance.months);
           } catch (error) {
-            report.finance = { source: "wb-reportDetailByPeriod", error: error.message, months: [] };
+            report.finance = { source: "wb-finance-detailed-sales-report", error: error.message, months: [] };
             report.limitations.push(`Финансовый отчёт WB не получен: ${error.message}`);
           }
         } else {

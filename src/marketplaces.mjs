@@ -5,7 +5,8 @@ function errorDetail(body, status) {
 }
 
 async function requestJson(url, options = {}) {
-  const response = await fetch(url, { ...options, signal: AbortSignal.timeout(timeoutMs) });
+  const { timeoutMs: requestTimeoutMs = timeoutMs, ...fetchOptions } = options;
+  const response = await fetch(url, { ...fetchOptions, signal: AbortSignal.timeout(requestTimeoutMs) });
   if (response.status === 204) return {};
   const text = await response.text();
   let body = {};
@@ -310,7 +311,7 @@ export async function fetchWildberriesFinanceReport(credentials, { from, to }) {
   const rows = [];
   let rrdid = 0;
   for (let page = 0; page < 30; page += 1) {
-    const body = await requestJson("https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed", { method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({ dateFrom: from, dateTo: to, period: "daily", limit: 100000, rrdId: rrdid }) });
+    const body = await requestJson("https://finance-api.wildberries.ru/api/finance/v1/sales-reports/detailed", { method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({ dateFrom: from, dateTo: to, period: "daily", limit: 10000, rrdId: rrdid }), timeoutMs: 60000 });
     const batch = reportRows(body);
     rows.push(...batch);
     if (!batch.length) break;
