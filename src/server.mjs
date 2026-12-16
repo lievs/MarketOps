@@ -774,7 +774,10 @@ async function handleApi(request, response, pathname) {
   }
   if (request.method === "POST" && pathname === "/api/integrations/chatgpt/start") {
     if (!requirePermission(response, "manage_settings")) return;
-    const result = await startChatGPTSignIn({ vault, redirectUri: `http://127.0.0.1:${port}/auth/callback` });
+    const forwardedProto = String(request.headers["x-forwarded-proto"] || "").split(",")[0].trim();
+    const forwardedHost = String(request.headers["x-forwarded-host"] || request.headers.host || "").split(",")[0].trim();
+    const origin = forwardedHost ? `${forwardedProto || (forwardedHost.startsWith("localhost") || forwardedHost.startsWith("127.") ? "http" : "https")}://${forwardedHost}` : `http://127.0.0.1:${port}`;
+    const result = await startChatGPTSignIn({ vault, redirectUri: `${origin}/auth/callback` });
     return sendJson(response, 200, result);
   }
   if (request.method === "DELETE" && pathname === "/api/integrations/chatgpt") {
