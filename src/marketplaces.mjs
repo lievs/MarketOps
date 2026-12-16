@@ -306,6 +306,43 @@ async function getWbSales(credentials, bounds) {
   return { current, previous, records: (orders?.length || 0) + (sales?.length || 0) };
 }
 
+export async function fetchWildberriesFinanceReport(credentials, { from, to }) {
+  const rows = [];
+  let rrdid = 0;
+  for (let page = 0; page < 30; page += 1) {
+    const params = new URLSearchParams({ dateFrom: from, dateTo: to, limit: "100000", rrdid: String(rrdid) });
+    const body = await requestJson(`https://statistics-api.wildberries.ru/api/v5/supplier/reportDetailByPeriod?${params}`, { method: "GET", headers: wbHeaders(credentials) });
+    const batch = reportRows(body);
+    rows.push(...batch);
+    if (batch.length < 100000) break;
+    const next = Number(batch.at(-1)?.rrd_id || batch.at(-1)?.rrdid || 0);
+    if (!next || next === rrdid) break;
+    rrdid = next;
+  }
+  const months = new Map();
+  for (const row of rows) {
+    const rawDate = reportField(row, ["rr_dt", "sale_dt", "date", "rrd_date", "order_dt"]);
+    const date = rawDate ? new Date(rawDate) : null;
+    if (!date || Number.isNaN(date.getTime())) continue;
+    const month = date.toISOString().slice(0, 7);
+    const item = months.get(month) || { month, rows: 0, sales: 0, payouts: 0, deductions: 0, returns: 0, delivery: 0, storage: 0, penalties: 0, acquiring: 0 };
+    const operation = String(reportField(row, ["supplier_oper_name", "supplier_oper", "operation_name"]) || "").toLowerCase();
+    const sales = numericReportValue(reportField(row, ["retail_price_withdisc_rub", "retail_price", "retail_amount"]));
+    const payout = numericReportValue(reportField(row, ["ppvz_for_pay", "for_pay", "supplier_amount"]));
+    item.sales += /продаж|реализац|sale/.test(operation) ? sales : 0;
+    item.payouts += payout;
+    item.delivery += numericReportValue(reportField(row, ["delivery_rub", "delivery"]));
+    item.storage += numericReportValue(reportField(row, ["storage_fee", "storage"]));
+    item.penalties += numericReportValue(reportField(row, ["penalty", "penalties"]));
+    item.acquiring += numericReportValue(reportField(row, ["acquiring_fee", "acquiring"]));
+    item.deductions += numericReportValue(reportField(row, ["deduction", "deductions", "commission"]));
+    item.returns += /возврат|return/.test(operation) ? Math.abs(sales) : 0;
+    item.rows += 1;
+    months.set(month, item);
+  }
+  return { rows: rows.length, months: [...months.values()].map((item) => Object.fromEntries(Object.entries(item).map(([key, value]) => [key, typeof value === "number" ? Math.round(value * 100) / 100 : value]))), source: "wb-reportDetailByPeriod" };
+}
+
 async function getWbReviews(credentials) {
   const body = await requestJson("https://feedbacks-api.wildberries.ru/api/v1/feedbacks?isAnswered=false&take=100&skip=0&order=dateDesc", { method: "GET", headers: wbHeaders(credentials) });
   const rows = body.data?.feedbacks || body.feedbacks || [];

@@ -8,7 +8,7 @@ import { buildAgentView } from "./agents.mjs";
 import { importProductRows } from "./importer.mjs";
 import { JsonStore } from "./store.mjs";
 import { CredentialVault } from "./vault.mjs";
-import { marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
+import { fetchWildberriesFinanceReport, marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
 import { buildIntelligence, enrichAgents, ROLE_PERMISSIONS, userCan } from "./intelligence.mjs";
 import { executeAction, previewExecution, rollbackExecution } from "./executor.mjs";
 import { formatDailyBrief, sendTelegramAlert, sendTelegramBrief, testTelegram } from "./notifier.mjs";
@@ -19,6 +19,7 @@ import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTC
 import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
 import { refreshCompetitors } from "./competitor-monitor.mjs";
 import XLSX from "xlsx";
+import { compareReconciliationMonths, parseReconciliationArchive } from "./reconciliation.mjs";
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const publicDir = path.join(rootDir, "public");
@@ -29,7 +30,7 @@ await vault.init();
 
 const port = Number(process.env.PORT) || 4173;
 const host = process.env.HOST || "127.0.0.1";
-const bodyLimit = 5 * 1024 * 1024;
+const bodyLimit = 25 * 1024 * 1024;
 
 const contentTypes = {
   ".html": "text/html; charset=utf-8",
@@ -410,11 +411,37 @@ async function handleApi(request, response, pathname) {
   if (request.method === "POST" && pathname === "/api/reconciliation/wb") {
     if (!requirePermission(response, "manage_connections")) return;
     const body = await readJson(request);
-    const rows = Array.isArray(body.rows) ? body.rows : [];
-    if (!rows.length) return sendJson(response, 400, { error: "Файл не содержит строк для сверки." });
-    const report = reconcileWildberriesRows(rows);
-    await store.addReconciliationReport({ marketplace: "wildberries", period: String(body.period || "январь–октябрь 2026"), sourceName: String(body.sourceName || "Загрузка пользователя"), ...report });
-    await store.addActivity({ type: "finance", status: "success", title: "Акт сверки WB загружен", detail: `${report.months.length} месяцев · строк: ${rows.length}` });
+    const sourceName = String(body.sourceName || "Загрузка пользователя");
+    let report;
+    if (body.content) {
+      try {
+        const encoded = String(body.content).replace(/^data:.*?;base64,/, "");
+        const parsed = await parseReconciliationArchive(Buffer.from(encoded, "base64"), sourceName);
+        const document = parsed.documents[0];
+        report = { marketplace: "wildberries", sourceName, sourceType: parsed.sourceType, period: parsed.period, documents: parsed.documents.map((item) => ({ fileName: item.fileName, pages: item.pages, rows: item.rows.length, period: item.period, openingBalance: item.openingBalance, closingBalance: item.closingBalance, turnover: item.turnover })), rows: parsed.rows, months: parsed.months, totals: { rows: parsed.rows.length, debit: parsed.rows.reduce((sum, item) => sum + item.debit, 0), credit: parsed.rows.reduce((sum, item) => sum + item.credit, 0) }, limitations: ["Суммы акта распознаны по PDF. Перед подтверждением сверяйте итоговые обороты и конечное сальдо с оригиналом.", "Сверка продаж и выплат выполняется только при выбранном подключённом WB-кабинете."] };
+        const connection = (store.get().connections || []).find((item) => item.id === String(body.connectionId || "") && item.marketplace === "wildberries");
+        const credentials = connection ? vault.get(connection.id) : null;
+        if (connection && credentials && report.period?.from && report.period?.to) {
+          const toIso = (value) => value.split(".").reverse().join("-");
+          try {
+            const finance = await fetchWildberriesFinanceReport(credentials, { from: toIso(report.period.from), to: toIso(report.period.to) });
+            report.finance = finance;
+            report.comparison = compareReconciliationMonths(report.months, finance.months);
+          } catch (error) {
+            report.finance = { source: "wb-reportDetailByPeriod", error: error.message, months: [] };
+            report.limitations.push(`Финансовый отчёт WB не получен: ${error.message}`);
+          }
+        } else {
+          report.limitations.push("Выберите подключённый WB-кабинет, чтобы дополнительно получить финансовый отчёт через API.");
+        }
+      } catch (error) { return sendJson(response, 400, { error: `Не удалось распознать акт: ${error.message}` }); }
+    } else {
+      const rows = Array.isArray(body.rows) ? body.rows : [];
+      if (!rows.length) return sendJson(response, 400, { error: "Загрузите PDF/ZIP или передайте табличные строки." });
+      report = { marketplace: "wildberries", sourceType: "table", sourceName, period: String(body.period || "не указан"), ...reconcileWildberriesRows(rows) };
+    }
+    await store.addReconciliationReport(report);
+    await store.addActivity({ type: "finance", status: report.comparison?.some((item) => item.status === "difference") ? "warning" : "success", title: "Акт сверки WB обработан", detail: `${report.documents?.[0]?.pages || report.months.length} страниц/месяцев · строк: ${report.rows?.length || 0}${report.comparison ? " · API-сверка выполнена" : " · без API-сверки"}` });
     return sendJson(response, 200, { ...dashboardPayload(), reconciliation: report });
   }
   if (request.method === "POST" && pathname === "/api/market/scenario") {

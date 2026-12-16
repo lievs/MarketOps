@@ -318,7 +318,7 @@
             <article class="panel reconciliation-panel">
               <div class="panel-header"><div><span class="eyebrow">Финансовая сверка</span><h2>Акты сверки Wildberries</h2></div><span class="period-chip">январь–октябрь 2026</span></div>
               <p class="panel-copy">Загрузите CSV или JSON с помесячными строками акта. MarketOps сопоставит входящий баланс, продажи, удержания, возвраты и выплаты, а расхождения покажет отдельно.</p>
-              <input id="wb-reconciliation-file" type="file" accept=".csv,.json,text/csv,application/json" hidden><div class="form-buttons"><button class="secondary-button" id="choose-wb-reconciliation" type="button">Загрузить акт / отчёт</button><a class="secondary-button" href="data:text/csv;charset=utf-8,month%2CincomingBalance%2Csales%2Cdeductions%2Creturns%2Cpayouts%2CclosingBalance%0A2026-01%2C0%2C0%2C0%2C0%2C0%2C0" download="wb-reconciliation-template.csv">Скачать шаблон</a></div>
+              <label class="form-field">Сверить с кабинетом<select id="wb-reconciliation-connection"><option value="">Только акт, без API</option></select></label><input id="wb-reconciliation-file" type="file" accept=".pdf,.zip,.csv,.json,application/pdf,application/zip,text/csv,application/json" hidden><div class="form-buttons"><button class="secondary-button" id="choose-wb-reconciliation" type="button">Загрузить PDF / ZIP / таблицу</button><a class="secondary-button" href="data:text/csv;charset=utf-8,month%2CincomingBalance%2Csales%2Cdeductions%2Creturns%2Cpayouts%2CclosingBalance%0A2026-01%2C0%2C0%2C0%2C0%2C0%2C0" download="wb-reconciliation-template.csv">Скачать шаблон</a></div>
               <div id="wb-reconciliation-result" class="reconciliation-result"></div>
             </article>
           </section>

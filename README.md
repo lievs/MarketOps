@@ -109,6 +109,7 @@ npm test
 - `DELETE /api/connections/:id` — удаление подключения и локальных данных;
 - `POST /api/import/products` — импорт таблицы;
 - `POST /api/reconciliation/wb` — помесячная сверка акта WB с продажами, удержаниями, возвратами и выплатами;
+- `POST /api/reconciliation/wb` — принимает также `content` в base64 для PDF/ZIP, распознаёт строки акта и при `connectionId` запрашивает `reportDetailByPeriod` WB;
 - `POST /api/market/candidates` — добавить рыночное наблюдение;
 - `POST /api/market/import` — импортировать рыночные наблюдения и обновить историю срезов;
 - `DELETE /api/market/demo` — удалить только демонстрационные ниши, сохранив рабочий кабинет;

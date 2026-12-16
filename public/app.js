@@ -968,10 +968,18 @@ async function sendAssistantTask(event) {
 async function importWbReconciliation(file) {
   if (!file) return;
   try {
-    const text = await file.text();
-    const rows = file.name.toLowerCase().endsWith(".json") ? JSON.parse(text) : parseCsv(text);
-    const normalizedRows = Array.isArray(rows) ? rows : rows.rows || rows.data || [];
-    state.dashboard = await api("/api/reconciliation/wb", { method: "POST", body: JSON.stringify({ rows: normalizedRows, period: "январь–октябрь 2026", sourceName: file.name }) });
+    const isArchive = /\.(pdf|zip)$/i.test(file.name);
+    let body;
+    if (isArchive) {
+      const content = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(String(reader.result).split(",", 2)[1]); reader.onerror = reject; reader.readAsDataURL(file); });
+      body = { content, sourceName: file.name, connectionId: $("#wb-reconciliation-connection").value };
+    } else {
+      const text = await file.text();
+      const rows = file.name.toLowerCase().endsWith(".json") ? JSON.parse(text) : parseCsv(text);
+      const normalizedRows = Array.isArray(rows) ? rows : rows.rows || rows.data || [];
+      body = { rows: normalizedRows, period: "январь–октябрь 2026", sourceName: file.name };
+    }
+    state.dashboard = await api("/api/reconciliation/wb", { method: "POST", body: JSON.stringify(body) });
     renderAll();
     switchView("import");
     showToast(`Сверено месяцев: ${state.dashboard.reconciliation?.months?.length || 0}`);
@@ -982,9 +990,12 @@ function renderReconciliation() {
   const report = state.dashboard.reconciliationReports?.[0];
   const target = $("#wb-reconciliation-result");
   if (!target) return;
-  if (!report) { target.innerHTML = `<div class="empty-state">Отчёт появится после загрузки CSV/JSON.</div>`; return; }
-  const months = (report.months || []).map((item) => `<tr><td>${escapeHtml(item.month)}</td><td>${money.format(item.incomingBalance)}</td><td>${money.format(item.sales)}</td><td>${money.format(item.deductions)}</td><td>${money.format(item.payouts)}</td><td>${item.difference === null ? "нужен конечный баланс" : money.format(item.difference)}</td><td>${item.status === "matched" ? "совпало" : item.status === "difference" ? "расхождение" : "неполная строка"}</td></tr>`).join("");
-  target.innerHTML = `<div class="table-scroll"><table><thead><tr><th>Месяц</th><th>Входящий баланс</th><th>Продажи</th><th>Удержания</th><th>Выплаты</th><th>Разница</th><th>Статус</th></tr></thead><tbody>${months}</tbody></table></div><p class="panel-copy">Источник: ${escapeHtml(report.sourceName || "файл")} · ${formatDate(report.createdAt)}. Для подтверждения нужны оба документа: акт WB и отчёт о продажах/выплатах.</p>`;
+  const wbConnections = (state.dashboard.connections || []).filter((item) => item.marketplace === "wildberries" && item.dataMode === "api");
+  $("#wb-reconciliation-connection").innerHTML = `<option value="">Только акт, без API</option>` + wbConnections.map((item) => `<option value="${escapeHtml(item.id)}">${escapeHtml(item.label || item.accountName || item.id)}</option>`).join("");
+  if (!report) { target.innerHTML = `<div class="empty-state">Отчёт появится после загрузки PDF, ZIP или CSV/JSON.</div>`; return; }
+  const months = (report.months || []).map((item) => { const compare = (report.comparison || []).find((entry) => entry.month === item.month); return `<tr><td>${escapeHtml(item.month)}</td><td>${money.format(item.debit ?? item.incomingBalance ?? 0)}</td><td>${money.format(item.credit ?? 0)}</td><td>${money.format(item.sales ?? 0)}</td><td>${money.format(item.returns ?? 0)}</td><td>${compare?.api ? money.format(compare.api.payouts || 0) : "—"}</td><td>${compare ? (compare.difference === null ? "нет суммы API" : money.format(compare.difference)) : "—"}</td><td>${compare?.status === "matched" ? "совпало" : compare?.status === "difference" ? "расхождение продаж" : report.comparison ? "нет данных API" : "акт распознан"}</td></tr>`; }).join("");
+  const documentInfo = report.documents?.[0] ? `PDF: ${report.documents[0].pages} стр. · строк: ${report.documents[0].rows} · конечное сальдо: ${report.documents[0].closingBalance === null ? "не найдено" : money.format(report.documents[0].closingBalance)}` : "Табличный импорт";
+  target.innerHTML = `<div class="table-scroll"><table><thead><tr><th>Месяц</th><th>Дебет акта</th><th>Кредит акта</th><th>Продажи акта</th><th>Возвраты</th><th>Выплаты API</th><th>Отклонение продаж</th><th>Статус</th></tr></thead><tbody>${months}</tbody></table></div><p class="panel-copy">Источник: ${escapeHtml(report.sourceName || "файл")} · ${documentInfo} · ${formatDate(report.createdAt)}.</p>${(report.limitations || []).map((item) => `<p class="form-hint">${escapeHtml(item)}</p>`).join("")}`;
 }
 
 async function runAllAiAgents() {
