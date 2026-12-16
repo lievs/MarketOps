@@ -142,6 +142,30 @@ export class JsonStore {
     return structuredClone(this.state.settings);
   }
 
+  async addCompetitorTracker(tracker) {
+    this.state.competitorTrackers ||= [];
+    this.state.competitorTrackers.unshift(tracker);
+    this.state.competitorTrackers = this.state.competitorTrackers.slice(0, 200);
+    await this.save();
+    return structuredClone(tracker);
+  }
+
+  async updateCompetitorTracker(id, patch) {
+    const tracker = (this.state.competitorTrackers || []).find((item) => item.id === id);
+    if (!tracker) return null;
+    Object.assign(tracker, patch);
+    await this.save();
+    return structuredClone(tracker);
+  }
+
+  async removeCompetitorTracker(id) {
+    const before = (this.state.competitorTrackers || []).length;
+    this.state.competitorTrackers = (this.state.competitorTrackers || []).filter((item) => item.id !== id);
+    if (before === this.state.competitorTrackers.length) return false;
+    await this.save();
+    return true;
+  }
+
   async updateEconomics(patch) {
     this.state.economics = { ...this.state.economics, ...patch };
     this.state.meta.updatedAt = new Date().toISOString();
@@ -378,6 +402,8 @@ export class JsonStore {
     this.state.users = [{ id: "owner", name: "Владелец", role: "owner", active: true }, { id: "analyst", name: "Аналитик", role: "analyst", active: true }, { id: "operator", name: "Оператор", role: "operator", active: true }];
     this.state.activeUserId = "owner";
     this.state.savedReports = [];
+    this.state.changeJournal = [];
+    this.state.competitorTrackers = [];
     this.state.connections = this.state.connections.map((connection) => ({
       ...connection,
       capabilityStatus: Object.fromEntries((connection.capabilities || []).map((name) => [name, {

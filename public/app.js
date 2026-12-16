@@ -739,6 +739,28 @@ function renderSystem() {
   const fieldLabels = { price: "Цена", name: "Название", photosCount: "Количество фото", descriptionLength: "Длина описания", status: "Статус РК", bid: "Ставка", basketPrice: "Цена корзины" };
   const journal = state.dashboard.changeJournal || [];
   $("#change-journal-list").innerHTML = journal.length ? journal.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(fieldLabels[entry.field] || entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)} · ${escapeHtml(entry.source || "синхронизация")}</p></div></div>`).join("") : `<div class="empty-state">Изменений между синхронизациями пока не обнаружено.</div>`;
+  const trackers = state.dashboard.competitorTrackers || [];
+  $("#competitor-list").innerHTML = trackers.length ? trackers.map((tracker) => `<div class="execution-row"><span class="execution-state ${tracker.status === "ok" ? "" : tracker.status === "unavailable" ? "rolled_back" : "simulated"}">${tracker.marketplace === "ozon" ? "Ozon" : "WB"}</span><div><strong>${escapeHtml(tracker.name)}</strong><p>${tracker.currentPrice ? `${money.format(tracker.currentPrice)}${tracker.priceChangePercent === null || tracker.priceChangePercent === undefined ? "" : ` · ${tracker.priceChangePercent >= 0 ? "+" : ""}${number.format(tracker.priceChangePercent)}%`}` : "Цена не получена"} · ${tracker.lastCheckedAt ? formatDate(tracker.lastCheckedAt) : "не проверялся"}${tracker.lastError ? ` · ${escapeHtml(tracker.lastError)}` : ""}</p><a href="${escapeHtml(tracker.url)}" target="_blank" rel="noopener noreferrer">Открыть карточку</a></div><button class="small-button" data-remove-competitor="${escapeHtml(tracker.id)}">Удалить</button></div>`).join("") : `<div class="empty-state">Конкуренты ещё не добавлены.</div>`;
+  $$('[data-remove-competitor]').forEach((button) => button.addEventListener("click", () => removeCompetitor(button.dataset.removeCompetitor)));
+}
+
+async function addCompetitor(event) {
+  event.preventDefault();
+  try {
+    state.dashboard = await api("/api/competitors", { method: "POST", body: JSON.stringify({ name: $("#competitor-name").value.trim(), url: $("#competitor-url").value.trim() }) });
+    $("#competitor-form").reset(); renderAll(); showToast("Конкурент добавлен");
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+async function checkCompetitors() {
+  try { const result = await api("/api/competitors/check", { method: "POST", body: "{}" }); state.dashboard = result; renderAll(); showToast(`Проверено конкурентов: ${result.competitorCheck?.checked || 0}; изменений: ${result.competitorCheck?.changed || 0}`); }
+  catch (error) { showToast(error.message, "error"); }
+}
+
+async function removeCompetitor(id) {
+  if (!window.confirm("Удалить конкурента из мониторинга?")) return;
+  try { state.dashboard = await api(`/api/competitors/${encodeURIComponent(id)}`, { method: "DELETE" }); renderAll(); showToast("Конкурент удалён"); }
+  catch (error) { showToast(error.message, "error"); }
 }
 
 async function saveControlLimits(event) {
@@ -1174,6 +1196,8 @@ function bindEvents() {
   $("#connection-form").addEventListener("submit", createConnection);
   $("#automation-form").addEventListener("submit", saveAutomation);
   $("#control-limits-form").addEventListener("submit", saveControlLimits);
+  $("#competitor-form").addEventListener("submit", addCompetitor);
+  $("#check-competitors").addEventListener("click", checkCompetitors);
   $("#automation-enabled").addEventListener("change", saveAutomation);
   $("#run-system").addEventListener("click", runSystem);
   $("#economics-form").addEventListener("submit", saveEconomics);

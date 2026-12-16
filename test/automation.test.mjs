@@ -111,3 +111,19 @@ test("журнал фиксирует изменения цены, карточ�
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("хранит мониторинг конкурента и его историю цен", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "marketops-competitor-test-"));
+  try {
+    const store = new JsonStore(path.join(directory, "state.json"));
+    await store.init();
+    const tracker = await store.addCompetitorTracker({ id: "competitor-1", marketplace: "wildberries", url: "https://www.wildberries.ru/catalog/123/detail.aspx", name: "Тестовый конкурент", enabled: true, currentPrice: 1000, history: [] });
+    assert.equal(store.get().competitorTrackers[0].id, tracker.id);
+    await store.updateCompetitorTracker(tracker.id, { currentPrice: 1100, previousPrice: 1000, priceChangePercent: 10, status: "ok", history: [{ at: "2026-12-16T10:00:00.000Z", price: 1100 }] });
+    assert.equal(store.get().competitorTrackers[0].priceChangePercent, 10);
+    assert.equal((await store.removeCompetitorTracker(tracker.id)), true);
+    assert.equal(store.get().competitorTrackers.length, 0);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});

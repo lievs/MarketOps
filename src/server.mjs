@@ -74,6 +74,7 @@ function dashboardPayload() {
     executionPolicy: currentState.executionPolicy,
     executions: (currentState.executions || []).slice(0, 50),
     changeJournal: (currentState.changeJournal || []).slice(0, 100),
+    competitorTrackers: (currentState.competitorTrackers || []).slice(0, 200),
     workItems: (currentState.workItems || []).slice(0, 100),
     notifications: currentState.notifications,
     integrations: {
@@ -119,6 +120,63 @@ function dailyReportDue(notifications, now = new Date()) {
   return !alreadySentToday && moscowTime(now) >= target;
 }
 
+function competitorMarketplace(url) {
+  try {
+    const host = new URL(url).hostname.toLowerCase();
+    if (host.endsWith("wildberries.ru")) return "wildberries";
+    if (host.endsWith("ozon.ru")) return "ozon";
+  } catch {}
+  return null;
+}
+
+function extractPublicPrice(html) {
+  const patterns = [
+    /"price"\s*:\s*"?(\d+(?:[.,]\d{1,2})?)"?/i,
+    /"finalPrice"\s*:\s*"?(\d+(?:[.,]\d{1,2})?)"?/i,
+    /itemprop=["']price["'][^>]*content=["'](\d+(?:[.,]\d{1,2})?)["']/i,
+    /(?:цена|price)[^\d]{0,30}(\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:₽|руб)/i
+  ];
+  for (const pattern of patterns) {
+    const match = html.match(pattern);
+    if (match) {
+      const value = Number(String(match[1]).replace(/\s/g, "").replace(",", "."));
+      if (Number.isFinite(value) && value > 0 && value < 10_000_000) return Math.round(value * 100) / 100;
+    }
+  }
+  return null;
+}
+
+async function checkCompetitorTracker(tracker) {
+  const checkedAt = new Date().toISOString();
+  try {
+    const response = await fetch(tracker.url, { headers: { "User-Agent": "MarketOps/2.4 (+price-monitor)" }, signal: AbortSignal.timeout(15_000) });
+    const html = await response.text();
+    if (!response.ok) throw new Error(`HTTP ${response.status}`);
+    const price = extractPublicPrice(html);
+    if (price === null) throw new Error("Цена не найдена в публичной странице");
+    const previousPrice = tracker.currentPrice ?? tracker.lastPrice ?? null;
+    const history = [{ at: checkedAt, price }, ...(tracker.history || [])].slice(0, 90);
+    return { currentPrice: price, previousPrice, priceChangePercent: previousPrice ? Math.round((price / previousPrice - 1) * 1000) / 10 : null, lastCheckedAt: checkedAt, status: "ok", lastError: null, history };
+  } catch (error) {
+    return { lastCheckedAt: checkedAt, status: "unavailable", lastError: error.message };
+  }
+}
+
+async function checkAllCompetitors(source = "system") {
+  const trackers = store.get().competitorTrackers || [];
+  let changed = 0;
+  for (const tracker of trackers.filter((item) => item.enabled !== false)) {
+    const result = await checkCompetitorTracker(tracker);
+    const oldPrice = tracker.currentPrice;
+    await store.updateCompetitorTracker(tracker.id, result);
+    if (result.currentPrice !== undefined && result.currentPrice !== oldPrice) {
+      changed += 1;
+      await store.addActivity({ type: "market", status: result.priceChangePercent !== null && Math.abs(result.priceChangePercent) >= 3 ? "warning" : "success", title: `Изменение цены конкурента: ${tracker.name}`, detail: `${oldPrice ? `${oldPrice} ₽ → ` : ""}${result.currentPrice} ₽${result.priceChangePercent === null ? "" : ` (${result.priceChangePercent >= 0 ? "+" : ""}${result.priceChangePercent}%)`}`, source });
+    }
+  }
+  return { checked: trackers.filter((item) => item.enabled !== false).length, changed };
+}
+
 async function syncConnection(connection, source = "manual") {
   const startedAt = Date.now();
   if (!connection.enabled) throw new Error("Подключение отключено.");
@@ -162,6 +220,9 @@ async function runSystemCycle(source = "manual", forceSync = true) {
     for (const connection of currentState.connections.filter((item) => item.enabled)) {
       try { await syncConnection(connection, source); } catch (error) { errors.push(`${connection.label}: ${error.message}`); }
     }
+  }
+  if (syncDue && (store.get().competitorTrackers || []).some((item) => item.enabled !== false)) {
+    try { await checkAllCompetitors(source); } catch (error) { errors.push(`Конкуренты: ${error.message}`); }
   }
   if (agentsDue) {
     await store.runEnabledAgents();
@@ -642,6 +703,29 @@ async function handleApi(request, response, pathname) {
     if (!requirePermission(response, "execute")) return;
     const result = await runSystemCycle("manual", true);
     return sendJson(response, result.errors.length ? 207 : 200, { ...dashboardPayload(), cycleErrors: result.errors });
+  }
+  if (request.method === "POST" && pathname === "/api/competitors") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const url = String(body.url || "").trim();
+    const marketplace = competitorMarketplace(url);
+    if (!marketplace) return sendJson(response, 400, { error: "Укажите публичную ссылку на товар Wildberries или Ozon." });
+    const tracker = { id: randomUUID(), marketplace, url, name: String(body.name || url).trim().slice(0, 160), enabled: true, currentPrice: Number.isFinite(Number(body.currentPrice)) ? Number(body.currentPrice) : null, previousPrice: null, priceChangePercent: null, status: "new", lastCheckedAt: null, lastError: null, history: [] };
+    await store.addCompetitorTracker(tracker);
+    await store.addActivity({ type: "market", status: "success", title: `Конкурент добавлен: ${tracker.name}`, detail: `Площадка: ${marketplace === "ozon" ? "Ozon" : "Wildberries"}. Первая проверка будет выполнена в следующем цикле.` });
+    return sendJson(response, 201, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/competitors/check") {
+    if (!requirePermission(response, "execute")) return;
+    const result = await checkAllCompetitors("manual");
+    return sendJson(response, 200, { ...dashboardPayload(), competitorCheck: result });
+  }
+  if (request.method === "DELETE" && pathname.startsWith("/api/competitors/")) {
+    if (!requirePermission(response, "manage_settings")) return;
+    const id = decodeURIComponent(pathname.slice("/api/competitors/".length));
+    if (!(await store.removeCompetitorTracker(id))) return sendJson(response, 404, { error: "Конкурент не найден." });
+    await store.addActivity({ type: "market", status: "success", title: "Конкурент удалён из мониторинга", detail: "История остальных наблюдений сохранена." });
+    return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "PATCH" && pathname === "/api/economics") {
     if (!requirePermission(response, "manage_settings")) return;

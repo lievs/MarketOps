@@ -415,6 +415,7 @@ td { padding: 15px 16px; font-size: .77rem; border-top: 1px solid #edf0f5; white
 .report-category-block td small { display: block; margin-top: 4px; color: var(--muted); }
 .excess-report-list li { margin-bottom: 8px; }
 .excess-report-list strong, .excess-report-list span { display: block; }
+.execution-row a { color: var(--purple); font-size: .68rem; }
 .form-buttons { display: flex; flex-wrap: wrap; gap: 8px; }
 .check-row { display: flex; align-items: center; gap: 8px; margin: 10px 0; color: var(--ink); font-size: .74rem; }
 .user-create-form { margin-bottom: 16px; }
