@@ -104,7 +104,7 @@ function renderStockViews() {
   }
   const excessSummary = $("#excess-stock-summary");
   if (excessSummary) {
-    excessSummary.innerHTML = [["Артикулов", excess.length], ["Остаток", `${number.format(excess.reduce((sum, item) => sum + Number(item.stock || 0), 0))} шт.`], ["Порог", "> 60 дней"], ["Источник", "текущий срез"]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+    excessSummary.innerHTML = [["Артикулов", excess.length], ["Доступный остаток", `${number.format(excess.reduce((sum, item) => sum + Number(item.stock || 0), 0))} шт.`], ["Запас с возвратами (минимум)", `${number.format(excess.reduce((sum, item) => sum + (item.lowerBound ?? item.stock ?? 0), 0))} шт.`], ["Порог", "> 60 дней"], ["Источник", "текущий срез"]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
   }
   const excessTable = $("#excess-stock-table");
   if (excessTable) {
@@ -316,7 +316,7 @@ function renderWbMonitoring() {
   $("#wb-categories").innerHTML = [...byCategory.values()].sort((a, b) => b.revenue - a.revenue).map((row) => `<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${number.format(row.orders)}<small>${row.orderRevenue === null ? "нет данных" : money.format(row.orderRevenue)}</small></td><td>${number.format(row.sales)}<small>${money.format(row.revenue)}</small></td><td>${row.orderRevenue > 0 ? number.format(row.adSpend / row.orderRevenue * 100) : "н/д"}% / ${row.revenue ? number.format(row.adSpend / row.revenue * 100) : "н/д"}%</td><td>${money.format(row.adSpend)}</td><td>${money.format(row.profit)}<small>${row.revenue ? number.format(row.profit / row.revenue * 100) : "н/д"}%</small></td><td>${number.format(row.stock)} шт.</td></tr>`).join("") || `<tr><td colspan="7">Данных WB пока нет.</td></tr>`;
   const alerts = filteredCampaigns.filter((item) => item.metrics?.drr !== null && item.metrics?.drr > Number(data.settings?.targetDrr || 14));
   $("#wb-campaign-alerts").innerHTML = alerts.length ? alerts.map((item) => `<div class="wb-alert"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.id)} · ДРР ${number.format(item.metrics.drr)}% · расход ${money.format(item.spend)}</span></div>`).join("") : `<p class="empty-state">Превышений по доступным данным нет.</p>`;
-  const excess = (data.monitoringAlerts?.excess || []).filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || item.category === state.wbCategory));
+  const excess = (data.monitoringAlerts?.excess || []).filter((item) => item.marketplace === "wildberries" && (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || item.category === state.wbCategory));
   $("#wb-stock").innerHTML = excess.map((item) => `<tr><td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.sku)}</td><td>${escapeHtml(accountNames.get(item.accountId) || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td class="${item.coverageDays > 60 ? "negative" : ""}">${item.coverageDays === null ? "Без продаж" : `${item.stockBasis === "minimum" ? "≥ " : ""}${number.format(item.coverageDays)} дней`}</td></tr>`).join("") || `<tr><td colspan="5">Излишки не выявлены или источник остатков недоступен.</td></tr>`;
 }
 
