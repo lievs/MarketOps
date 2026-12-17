@@ -1335,12 +1335,12 @@ async function importReadyToShipExcel(file) {
 }
 
 function bindEvents() {
-  const connectionServices = $("#connection-services");
-  if (connectionServices) {
+  const settingsGrid = $("#view-system .system-grid");
+  if (settingsGrid) {
     const telegramPanel = $("#telegram-form")?.closest("article");
     const openAiPanel = $(".ai-settings-panel");
-    if (telegramPanel) connectionServices.append(telegramPanel);
-    if (openAiPanel) connectionServices.append(openAiPanel);
+    if (telegramPanel) settingsGrid.append(telegramPanel);
+    if (openAiPanel) settingsGrid.append(openAiPanel);
   }
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
