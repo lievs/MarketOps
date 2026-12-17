@@ -368,20 +368,50 @@ function renderCompetitors() {
   $("#competitor-page-count").textContent = competitors.length + " всего";
   $("#competitor-page-list").innerHTML = competitors.length ? competitors.map((item) => {
     const latest = item.observations?.at(-1);
-    const status = item.lastError ? "ошибка" : item.stale ? "ожидает проверки" : latest ? "данные получены" : "ещё не проверялся";
-    return "<button class=\"competitor-list-item " + (item.id === state.competitorId ? "active" : "") + "\" data-competitor-select=\"" + encodeURIComponent(item.id) + "\"><strong>" + escapeHtml(item.name || item.url || item.sku) + "</strong><span>" + escapeHtml(item.marketplace || "площадка не указана") + " · " + status + "</span><b>" + (latest?.price ? money.format(latest.price) : "нет цены") + "</b></button>";
+    const status = item.lastError ? "цена недоступна" : item.stale ? "ожидает проверки" : latest ? "данные получены" : "ещё не проверялся";
+    const price = latest?.price ?? item.currentPrice ?? item.lastPrice;
+    return "<button class=\"competitor-list-item " + (item.id === state.competitorId ? "active" : "") + "\" data-competitor-select=\"" + encodeURIComponent(item.id) + "\"><strong>" + escapeHtml(item.name || item.url || item.sku) + "</strong><span>" + escapeHtml(item.marketplace || "площадка не указана") + " · " + status + "</span><b>" + (price > 0 ? money.format(price) : "нет цены") + "</b></button>";
   }).join("") : "<div class=\"empty-state\">Добавьте конкурента или загрузите список через Excel.</div>";
   $("#competitor-history-title").textContent = selected ? (selected.name || selected.url || "Конкурент") : "Выберите конкурента";
   $("#competitor-history-status").textContent = selected?.lastCheckedAt ? "проверен " + formatDate(selected.lastCheckedAt) : "нет данных";
+  const browserSource = selected?.priceSource === "browser";
+  const canUseBrowser = browserSource || /^https:\/\/(?:www\.)?wildberries\.ru\/catalog\/[1-9]\d{0,15}\/detail\.aspx\/?(?:[?#].*)?$/i.test(selected?.url || "");
+  const browserConfigured = state.dashboard.integrations?.competitorBrowser?.configured;
+  const sourceButton = $("#competitor-price-source");
+  const sourceNote = $("#competitor-price-source-note");
+  sourceButton.hidden = !canUseBrowser || !hasPermission("manage_settings");
+  $("#competitor-browser-download").hidden = sourceButton.hidden;
+  sourceButton.disabled = !browserConfigured && !browserSource;
+  sourceButton.textContent = browserSource ? "Вернуть серверную проверку" : "Проверять через Chrome";
+  sourceNote.hidden = !canUseBrowser;
+  sourceNote.textContent = browserSource ? `Источник — Chrome, примерно раз в 30 минут при открытом браузере.${selected.lastError ? ` ${selected.lastError}.` : ""}`
+    : browserConfigured ? "Для проверки через Chrome настройте расширение MarketOps на своём компьютере."
+      : "Для проверки через Chrome нужен ключ сборщика на сервере.";
   const observations = selected?.observations || [];
   const prices = observations.map((item) => Number(item.price)).filter((item) => item > 0);
   const maxPrice = Math.max(...prices, 1);
   const chart = observations.slice(-30).map((item) => "<div class=\"history-bar\" title=\"" + formatDate(item.capturedAt) + " · " + (item.price ? money.format(item.price) : "цена не найдена") + "\"><i style=\"height:" + Math.max(6, Math.round((Number(item.price) || 0) / maxPrice * 100)) + "%\"></i></div>").join("");
-  const rows = observations.slice().reverse().map((item) => "<tr><td>" + formatDate(item.capturedAt) + "</td><td>" + (item.price ? money.format(item.price) : "—") + "</td><td>" + (item.rating ?? "—") + "</td><td>" + (item.reviews ?? "—") + "</td><td>" + (item.position ?? "—") + "</td><td>" + escapeHtml(item.source || "—") + "</td></tr>").join("");
+  const rows = observations.slice().reverse().map((item) => "<tr><td>" + formatDate(item.capturedAt) + "</td><td>" + (item.price ? money.format(item.price) : "—") + "</td><td>" + (item.rating ?? "—") + "</td><td>" + (item.reviews ?? "—") + "</td><td>" + (item.position ?? "—") + "</td><td>" + escapeHtml(item.source === "browser-wb" ? "Chrome · без WB Кошелька" : item.source || "—") + "</td></tr>").join("");
   $("#competitor-history").innerHTML = selected ? (observations.length ? "<div class=\"competitor-history-chart\">" + chart + "</div><div class=\"table-scroll\"><table><thead><tr><th>Дата</th><th>Цена</th><th>Рейтинг</th><th>Отзывы</th><th>Позиция</th><th>Источник</th></tr></thead><tbody>" + rows + "</tbody></table></div>" : "<div class=\"empty-state\">Наблюдений пока нет. Запустите полный цикл или добавьте ручное наблюдение.</div>") : "<div class=\"empty-state\">Выберите конкурента слева.</div>";
   const alerts = operations.competitorAlerts || [];
   $("#competitor-alerts").innerHTML = alerts.length ? alerts.slice(0, 20).map((alert) => "<div class=\"competitor-alert\"><strong>" + escapeHtml(alert.name) + "</strong><span>" + escapeHtml((alert.reasons || []).join("; ")) + "</span><time>" + formatDate(alert.at) + "</time></div>").join("") : "<div class=\"empty-state\">Изменений пока не зафиксировано.</div>";
   $$("[data-competitor-select]").forEach((button) => button.onclick = () => { state.competitorId = decodeURIComponent(button.dataset.competitorSelect); renderCompetitors(); });
+}
+
+async function changeCompetitorPriceSource() {
+  const selected = state.dashboard.operations?.competitors.find((item) => item.id === state.competitorId);
+  if (!selected) return;
+  const source = selected.priceSource === "browser" ? "server" : "browser";
+  const button = $("#competitor-price-source");
+  button.disabled = true;
+  try {
+    state.dashboard = await api(`/api/competitors/${encodeURIComponent(selected.id)}/price-source`, { method: "PATCH", body: JSON.stringify({ source }) });
+    renderAll();
+    showToast(source === "browser" ? "Карточка добавлена в очередь Chrome" : "Включена серверная проверка");
+  } catch (error) {
+    showToast(error.message, "error");
+    renderCompetitors();
+  }
 }
 
 function hasPermission(permission) {
@@ -1699,6 +1729,7 @@ function bindEvents() {
   $("#competitor-page-import").addEventListener("click", () => $("#competitor-page-file").click());
   $("#competitor-page-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#check-competitors-page").addEventListener("click", checkCompetitors);
+  $("#competitor-price-source").addEventListener("click", changeCompetitorPriceSource);
   $("#competitor-page-form").addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.currentTarget;

@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ru">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>MarketOps — цены WB</title>
+<link rel="stylesheet" href="settings.css">
+<main>
+  <h1>Цены WB в MarketOps</h1>
+  <p>Пока Chrome открыт, выбранные карточки проверяются примерно раз в 30 минут. Записывается цена без WB Кошелька.</p>
+  <form id="settings">
+    <label>Адрес MarketOps <input type="url" id="origin" value="https://wms-imba.ru" required></label>
+    <label>Ключ сборщика <input type="password" id="secret" minlength="64" maxlength="64" pattern="[0-9a-fA-F]{64}" autocomplete="off" required></label>
+    <div class="actions"><button type="submit">Сохранить</button><button type="button" id="check">Проверить очередь</button></div>
+  </form>
+  <p id="status" role="status"></p>
+</main>
+<script type="module" src="settings.js"></script>
+</html>

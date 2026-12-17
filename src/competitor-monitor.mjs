@@ -1,6 +1,28 @@
 import { createHash } from "node:crypto";
 
 const wbPriceKind = "wb-without-wallet";
+export const browserCheckIntervalMs = 30 * 60_000;
+
+export function wbBrowserProduct(url) {
+  try {
+    const parsed = new URL(url);
+    const sku = parsed.pathname.match(/^\/catalog\/([1-9]\d{0,15})\/detail\.aspx\/?$/)?.[1];
+    if (sku && ["https://www.wildberries.ru", "https://wildberries.ru"].includes(parsed.origin) && !parsed.username && !parsed.password) {
+      return { sku, url: `https://www.wildberries.ru/catalog/${sku}/detail.aspx` };
+    }
+  } catch {}
+  return null;
+}
+
+export function browserCompetitorTargets(state, now = Date.now()) {
+  return (state.competitorTrackers || []).flatMap((tracker) => {
+    const product = wbBrowserProduct(tracker.url);
+    if (!product || tracker.enabled === false || tracker.priceSource !== "browser") return [];
+    const lastCheck = Date.parse(tracker.lastBrowserCheckedAt) || 0;
+    if (now - lastCheck < browserCheckIntervalMs) return [];
+    return [{ trackerId: String(tracker.id), ...product, lastCheck }];
+  }).sort((a, b) => a.lastCheck - b.lastCheck);
+}
 
 const numberOrNull = (value) => {
   const parsed = Number(String(value ?? "").replace(/[^0-9.,-]/g, "").replace(/\s/g, "").replace(",", "."));
@@ -97,33 +119,47 @@ export function compareCompetitor(tracker, observation) {
   return { changed: reasons.length > 0, reasons, previous };
 }
 
+async function saveCompetitorObservation(store, tracker, observation) {
+  const comparison = compareCompetitor(tracker, observation);
+  const observations = [...(tracker.observations || []), observation].slice(-180);
+  const previousPrice = observation.priceKind ? comparablePrice(tracker, observation) : tracker.currentPrice ?? tracker.lastPrice ?? null;
+  const patch = { observations, lastCheckedAt: observation.capturedAt, lastCard: observation,
+    status: observation.price === null ? "unavailable" : "ok", lastError: observation.price === null
+      ? (observation.priceKind === wbPriceKind ? "Цена без WB Кошелька не найдена" : "Цена не найдена") : null };
+  if (observation.source === "browser-wb") patch.lastBrowserCheckedAt = observation.capturedAt;
+  if (Number.isFinite(observation.price)) {
+    Object.assign(patch, {
+      lastPrice: observation.price, currentPrice: observation.price, previousPrice,
+      priceChangePercent: previousPrice > 0 ? Math.round((observation.price / previousPrice - 1) * 1000) / 10 : null
+    });
+  }
+  if (!(await store.updateOperationItem("competitorTrackers", tracker.id, patch)) || !comparison.changed) return null;
+  const alert = { id: `${tracker.id}:${observation.capturedAt}`, trackerId: tracker.id, name: tracker.name || observation.title || tracker.url,
+    at: observation.capturedAt, reasons: comparison.reasons, previous: comparison.previous, current: observation };
+  await store.addOperationItem("competitorAlerts", alert);
+  await store.addActivity({ type: "market", status: "warning", title: `Изменение конкурента: ${alert.name}`, detail: comparison.reasons.join("; "), source: "competitor-monitor" });
+  return alert;
+}
+
+export function saveBrowserCompetitorPrice(store, tracker, priceKopecks, now) {
+  return saveCompetitorObservation(store, tracker, { capturedAt: new Date(now).toISOString(), source: "browser-wb",
+    priceKind: wbPriceKind, price: priceKopecks === null ? null : priceKopecks / 100, rating: null, reviews: null });
+}
+
 export async function refreshCompetitors(state, store, { force = false } = {}) {
   const alerts = [];
-  for (const tracker of (state.competitorTrackers || []).filter((item) => item.enabled !== false && item.autoCollect !== false)) {
+  for (const tracker of (state.competitorTrackers || []).filter((item) => item.enabled !== false && item.autoCollect !== false && item.priceSource !== "browser")) {
     const interval = Number(tracker.checkIntervalHours);
     if (!force && interval > 0 && Date.now() - Date.parse(tracker.lastCheckedAt) < interval * 3600000) continue;
     try {
       const observation = await collectCompetitorObservation(tracker);
-      const comparison = compareCompetitor(tracker, observation);
-      const observations = [...(tracker.observations || []), observation].slice(-180);
-      const previousPrice = observation.priceKind ? comparablePrice(tracker, observation) : tracker.currentPrice ?? tracker.lastPrice ?? null;
-      const patch = { observations, lastCheckedAt: observation.capturedAt, lastCard: observation,
-        status: observation.price === null ? "unavailable" : "ok", lastError: observation.price === null
-          ? (observation.priceKind === wbPriceKind ? "Цена без WB Кошелька не найдена" : "Цена не найдена") : null };
-      if (Number.isFinite(observation.price)) {
-        Object.assign(patch, {
-          lastPrice: observation.price, currentPrice: observation.price, previousPrice,
-          priceChangePercent: previousPrice > 0 ? Math.round((observation.price / previousPrice - 1) * 1000) / 10 : null
-        });
-      }
-      await store.updateOperationItem("competitorTrackers", tracker.id, patch);
-      if (comparison.changed) {
-        const alert = { id: `${tracker.id}:${observation.capturedAt}`, trackerId: tracker.id, name: tracker.name || observation.title || tracker.url, at: observation.capturedAt, reasons: comparison.reasons, previous: comparison.previous, current: observation };
-        await store.addOperationItem("competitorAlerts", alert);
-        await store.addActivity({ type: "market", status: "warning", title: `Изменение конкурента: ${alert.name}`, detail: comparison.reasons.join("; "), source: "competitor-monitor" });
-        alerts.push(alert);
-      }
+      const latest = store.get().competitorTrackers?.find((item) => item.id === tracker.id);
+      if (!latest || latest.priceSource === "browser" || latest.enabled === false || latest.url !== tracker.url) continue;
+      const alert = await saveCompetitorObservation(store, latest, observation);
+      if (alert) alerts.push(alert);
     } catch (error) {
+      const latest = store.get().competitorTrackers?.find((item) => item.id === tracker.id);
+      if (!latest || latest.priceSource === "browser" || latest.enabled === false || latest.url !== tracker.url) continue;
       await store.updateOperationItem("competitorTrackers", tracker.id, { status: "unavailable", lastCheckedAt: new Date().toISOString(), lastError: error.message });
       await store.addActivity({ type: "market", status: "warning", title: `Конкурент недоступен: ${tracker.name || tracker.url}`, detail: error.message, source: "competitor-monitor" });
     }
