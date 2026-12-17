@@ -433,6 +433,8 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
   const reportPeriod = state.notifications?.reportPeriod || "source";
   const periodLabels = { source: "период источника", today: "сегодня", yesterday: "вчера", "7d": "последние 7 дней", "30d": "последние 30 дней", "90d": "последние 90 дней" };
   const hasComparableBase = analysis.products.some((product) => product.previous?.sales !== undefined || product.previous?.revenue !== undefined);
+  const hasDailyFacts = Array.isArray(state.dailyFacts) && state.dailyFacts.length > 0;
+  const selectedPeriodLabel = periodLabels[reportPeriod] || periodLabels.source;
   const kpis = [
     { id: "orders-units", label: "Заказы, шт.", value: orders, changePercent: change(orders, previousOrders), source: "fact" },
     { id: "orders-rubles", label: "Заказы, ₽", value: round(estimatedOrderRevenue, 0), changePercent: change(estimatedOrderRevenue, previousEstimatedOrderRevenue), source: "estimated", note: "оценка: заказы × текущая цена" },
@@ -461,10 +463,12 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     decisions: topActions.map((action) => ({ id: action.id, title: action.title, ownerAgentId: action.ownerAgentId, dueDays: action.dueDays, metric: action.metric })),
     riskEstimate: { missedRevenue: missedRevenueRisk, note: "Сценарная оценка по текущей скорости продаж и цене, не гарантированный убыток." },
     periodBasis: {
-      current: periodLabels[reportPeriod] || periodLabels.source,
+      current: reportPeriod === "source" || hasDailyFacts ? selectedPeriodLabel : `период источника (выбран: ${selectedPeriodLabel})`,
       previous: hasComparableBase ? `предыдущие ${analysis.meta?.periodDays || 30} дней` : "нет периода для сравнения",
       comparisonAvailable: hasComparableBase,
-      note: hasComparableBase ? "Сопоставимая база взята из предыдущего периода, переданного источником." : "Без сопоставимой базы: источник не передал предыдущий период или дневные срезы. Значение не заменяется оценкой."
+      note: !hasDailyFacts && reportPeriod !== "source"
+        ? `Выбран ${selectedPeriodLabel}, но источник не передал дневные факты; показан период источника без пересчёта. Для точного периода нужны дневные данные WB/Ozon.`
+        : hasComparableBase ? "Сопоставимая база взята из предыдущего периода, переданного источником." : "Без сопоставимой базы: источник не передал предыдущий период или дневные срезы. Значение не заменяется оценкой."
     },
     dataQuality: {
       profitabilityCoverage: profitability.products.length ? Math.round(sum(profitability.products, (product) => product.completeness) / profitability.products.length) : 0,
