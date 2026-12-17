@@ -266,23 +266,25 @@ function renderWbMonitoring() {
   const sum = (field, previous = false) => filtered.reduce((total, item) => total + Number(item[previous ? "previous" : "current"]?.[field] || 0), 0);
   const adSpend = filteredCampaigns.reduce((total, item) => total + Number(item.spend || 0), 0);
   const revenue = sum("revenue");
-  const orderRevenue = filtered.reduce((total, item) => total + Number(item.current?.orders || 0) * Number(item.price || 0), 0);
+  const orderRevenueValues = filtered.map((item) => item.current?.ordersRevenue);
+  const orderRevenue = orderRevenueValues.length && orderRevenueValues.every((value) => Number.isFinite(value))
+    ? orderRevenueValues.reduce((total, value) => total + value, 0) : null;
   const profit = filtered.reduce((total, item) => total + Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0), 0);
-  const kpis = [["Заказы, шт.", sum("orders")], ["Продажи, шт.", sum("sales")], ["Продажи, ₽", money.format(revenue)], ["ДРР в заказы", orderRevenue ? `${number.format(adSpend / orderRevenue * 100)}%` : "н/д"], ["ДРР в продажи", revenue ? `${number.format(adSpend / revenue * 100)}%` : "н/д"], ["Реклама, ₽", money.format(adSpend)], ["Маржа, ₽", money.format(profit)], ["Маржа, %", revenue ? `${number.format(profit / revenue * 100)}%` : "н/д"]];
+  const kpis = [["Заказы, шт.", sum("orders")], ["Продажи, шт.", sum("sales")], ["Продажи, ₽", money.format(revenue)], ["Сумма заказов, ₽", orderRevenue === null ? "н/д" : money.format(orderRevenue)], ["ДРР в заказы", orderRevenue > 0 ? `${number.format(adSpend / orderRevenue * 100)}%` : "н/д"], ["ДРР в продажи", revenue ? `${number.format(adSpend / revenue * 100)}%` : "н/д"], ["Реклама, ₽", money.format(adSpend)], ["Маржа, ₽", money.format(profit)], ["Маржа, %", revenue ? `${number.format(profit / revenue * 100)}%` : "н/д"]];
   $("#wb-kpis").innerHTML = kpis.map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
   $("#wb-monitoring-period").textContent = data.meta?.periodLabel || "Текущий период";
   const byCategory = new Map();
   for (const item of filtered) {
     const name = item.content?.category || item.category || "Без категории";
     const row = byCategory.get(name) || { name, orders: 0, sales: 0, revenue: 0, orderRevenue: 0, stock: 0, adSpend: 0, profit: 0 };
-    row.orders += Number(item.current?.orders || 0); row.sales += Number(item.current?.sales || 0); row.revenue += Number(item.current?.revenue || 0); row.orderRevenue += Number(item.current?.orders || 0) * Number(item.price || 0); row.stock += Number(item.stock || 0); row.profit += Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0); byCategory.set(name, row);
+    row.orders += Number(item.current?.orders || 0); row.sales += Number(item.current?.sales || 0); row.revenue += Number(item.current?.revenue || 0); row.orderRevenue = row.orderRevenue === null || !Number.isFinite(item.current?.ordersRevenue) ? null : row.orderRevenue + item.current.ordersRevenue; row.stock += Number(item.stock || 0); row.profit += Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0); byCategory.set(name, row);
   }
   for (const campaign of filteredCampaigns) {
     const product = filtered.find((item) => item.accountId === campaign.accountId && String(item.sku) === String(campaign.sku));
     const name = product?.content?.category || product?.category || "Без категории";
     if (byCategory.has(name)) byCategory.get(name).adSpend += Number(campaign.spend || 0);
   }
-  $("#wb-categories").innerHTML = [...byCategory.values()].sort((a, b) => b.revenue - a.revenue).map((row) => `<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${number.format(row.orders)}<small>${money.format(row.orderRevenue)}</small></td><td>${number.format(row.sales)}<small>${money.format(row.revenue)}</small></td><td>${row.orderRevenue ? number.format(row.adSpend / row.orderRevenue * 100) : "н/д"}% / ${row.revenue ? number.format(row.adSpend / row.revenue * 100) : "н/д"}%</td><td>${money.format(row.adSpend)}</td><td>${money.format(row.profit)}<small>${row.revenue ? number.format(row.profit / row.revenue * 100) : "н/д"}%</small></td><td>${number.format(row.stock)} шт.</td></tr>`).join("") || `<tr><td colspan="7">Данных WB пока нет.</td></tr>`;
+  $("#wb-categories").innerHTML = [...byCategory.values()].sort((a, b) => b.revenue - a.revenue).map((row) => `<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${number.format(row.orders)}<small>${row.orderRevenue === null ? "нет данных" : money.format(row.orderRevenue)}</small></td><td>${number.format(row.sales)}<small>${money.format(row.revenue)}</small></td><td>${row.orderRevenue > 0 ? number.format(row.adSpend / row.orderRevenue * 100) : "н/д"}% / ${row.revenue ? number.format(row.adSpend / row.revenue * 100) : "н/д"}%</td><td>${money.format(row.adSpend)}</td><td>${money.format(row.profit)}<small>${row.revenue ? number.format(row.profit / row.revenue * 100) : "н/д"}%</small></td><td>${number.format(row.stock)} шт.</td></tr>`).join("") || `<tr><td colspan="7">Данных WB пока нет.</td></tr>`;
   const alerts = filteredCampaigns.filter((item) => item.metrics?.drr !== null && item.metrics?.drr > Number(data.settings?.targetDrr || 14));
   $("#wb-campaign-alerts").innerHTML = alerts.length ? alerts.map((item) => `<div class="wb-alert"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.id)} · ДРР ${number.format(item.metrics.drr)}% · расход ${money.format(item.spend)}</span></div>`).join("") : `<p class="empty-state">Превышений по доступным данным нет.</p>`;
   const excess = (data.dailyBrief?.excessStock || []).filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || item.category === state.wbCategory));
