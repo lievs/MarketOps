@@ -18,8 +18,13 @@ async function requestJson(url, options = {}) {
   if (!response.ok) {
     const error = new Error(String(errorDetail(body, response.status)));
     error.status = response.status;
-    const retryAfter = Number(response.headers.get("retry-after"));
-    if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = retryAfter * 1000;
+    const wbRetry = new URL(url).hostname.endsWith(".wildberries.ru")
+      ? response.headers.get("x-ratelimit-retry") : null;
+    const retry = response.headers.get("retry-after");
+    const delays = [wbRetry, retry].filter((value) => value?.trim()).map((value) =>
+      /^\d+(?:\.\d+)?$/.test(value.trim()) ? Number(value) * 1000 : Date.parse(value) - Date.now()
+    ).filter(Number.isFinite);
+    if (delays.length) error.retryAfterMs = Math.max(0, ...delays);
     throw error;
   }
   return body;
@@ -30,24 +35,20 @@ function wbHeaders(credentials, json = false) {
 }
 
 async function requestWbFullStats(url, headers) {
-  // WB fullstats has a per-minute quota. The first retry waits just over a minute
-  // when the response does not include Retry-After; test responses can override it.
-  const retryDelays = [0, 65000, 125000];
-  let lastError;
-  for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
-    const delay = lastError?.retryAfterMs ?? retryDelays[attempt];
-    if (delay) await sleep(delay);
+  for (let attempt = 0; ; attempt += 1) {
     try {
       return await requestJson(url, { headers });
     } catch (error) {
-      lastError = error;
       if (error.status !== 429) throw error;
+      const delay = error.retryAfterMs ?? 65_000;
+      if (attempt === 0 && delay <= 5_000) {
+        if (delay) await sleep(delay);
+        continue;
+      }
+      error.retryAt = Date.now() + Math.max(delay, 1_000);
+      throw error;
     }
   }
-  const error = new Error(`Лимит WB после ${retryDelays.length} попыток; пакет РК сохранён для следующего цикла.`);
-  error.status = 429;
-  error.cause = lastError;
-  throw error;
 }
 
 function ozonHeaders(credentials) {
@@ -253,16 +254,24 @@ function capabilityLabel(name) {
   return ({ products: "Каталог", content: "Карточки", stocks: "Остатки", prices: "Цены", orders: "Продажи", finance: "Финансы", advertising: "Реклама", reviews: "Отзывы" })[name] || name;
 }
 
-async function collect(name, statuses, warnings, task, optional = true) {
+async function collect(name, statuses, warnings, task, optional = true, previousStatus = null) {
+  if (previousStatus?.retryAt > Date.now()) {
+    statuses[name] = previousStatus;
+    warnings.push(`${capabilityLabel(name)}: ${previousStatus.message}`);
+    return null;
+  }
   try {
     const result = await task();
     const records = Array.isArray(result) ? result.length : Number(result?.records || 0);
     statuses[name] = capability("ok", result?.message || "Данные получены", records);
     if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
+    if (result?.overviewOrders) statuses[name].overviewOrders = result.overviewOrders;
     return result;
   } catch (error) {
     const message = error.message || String(error);
     statuses[name] = capability(optional ? "unavailable" : "error", message, 0);
+    if (previousStatus?.overviewOrders) statuses[name].overviewOrders = previousStatus.overviewOrders;
+    if (error.status === 429) statuses[name].retryAt = error.retryAt ?? Date.now() + Math.max(error.retryAfterMs ?? 65_000, 1_000);
     warnings.push(`${capabilityLabel(name)}: ${message}`);
     return null;
   }
@@ -347,17 +356,30 @@ async function getWbStocks(credentials) {
 async function getWbSales(credentials, bounds) {
   const base = "https://statistics-api.wildberries.ru/api/v1/supplier";
   const query = `dateFrom=${encodeURIComponent(isoDate(bounds.previousStart))}&flag=0`;
-  const [orders, sales] = await Promise.all([
+  const results = await Promise.allSettled([
     requestJson(`${base}/orders?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 }),
     requestJson(`${base}/sales?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 })
   ]);
+  const failures = results.filter((item) => item.status === "rejected").map((item) => item.reason);
+  if (failures.length) {
+    const throttles = failures.filter((error) => error.status === 429);
+    if (throttles.length) {
+      const delay = Math.max(...throttles.map((error) => error.retryAfterMs ?? 65_000), 1_000);
+      throttles[0].retryAt = Date.now() + delay;
+      throw throttles[0];
+    }
+    throw failures[0];
+  }
+  const [orders, sales] = results.map((item) => item.value);
+  if (!Array.isArray(orders) || !Array.isArray(sales)) throw new Error("Некорректный ответ статистики заказов или продаж WB.");
   const current = new Map();
   const previous = new Map();
   for (const row of Array.isArray(orders) ? orders : []) {
     const date = parseDate(row.date || row.lastChangeDate);
     const target = date && date >= bounds.currentStart ? current : previous;
     if (date && date >= bounds.previousStart && !row.isCancel) {
-      const key = productKey(row);
+      const key = String(row.nmId || row.nmID || productKey(row));
+      if (!key) throw new Error("В заказе WB отсутствует идентификатор товара.");
       addMetric(target, key, "orders", 1);
       const metrics = target.get(key);
       const rawAmount = [row.priceWithDisc, row.priceWithDiscRub, row.finishedPrice, row.totalPrice,
@@ -376,11 +398,12 @@ async function getWbSales(credentials, bounds) {
     if (!date || date < bounds.previousStart) continue;
     const target = date >= bounds.currentStart ? current : previous;
     const isReturn = row.saleID?.startsWith("R") || Number(row.quantity) < 0;
-    addMetric(target, productKey(row), isReturn ? "returns" : "sales", 1);
-    if (!isReturn) addMetric(target, productKey(row), "revenue", Number(row.forPay || row.finishedPrice || row.priceWithDisc || 0));
+    const key = String(row.nmId || row.nmID || productKey(row));
+    addMetric(target, key, isReturn ? "returns" : "sales", 1);
+    if (!isReturn) addMetric(target, key, "revenue", Number(row.forPay || row.finishedPrice || row.priceWithDisc || 0));
   }
   for (const metrics of [...current.values(), ...previous.values()]) {
-    if (!metrics.ordersRevenueComplete) metrics.ordersRevenue = null;
+    if (!metrics.ordersRevenueComplete) metrics.ordersRevenue = metrics.orders === 0 ? 0 : null;
     delete metrics.ordersRevenueComplete;
   }
   return { current, previous, sales, records: (orders?.length || 0) + (sales?.length || 0) };
@@ -405,14 +428,14 @@ function wbSaleDays(rows, days) {
   return byDay;
 }
 
-async function getWbFunnel(credentials, days) {
+async function getWbFunnel(credentials, days, starts = days) {
   const [current, prior] = days;
   const result = Object.fromEntries(days.map((date) => [date, { byProduct: Object.create(null) }]));
   for (let offset = 0; offset < 20000; offset += 1000) {
     if (offset) await new Promise((resolve) => setTimeout(resolve, 21000));
     const body = await requestJson("https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products", {
       method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({
-        selectedPeriod: { start: current, end: current }, pastPeriod: { start: prior, end: prior },
+        selectedPeriod: { start: starts[0], end: current }, pastPeriod: { start: starts[1], end: prior },
         skipDeletedNm: false, limit: 1000, offset
       })
     });
@@ -421,9 +444,10 @@ async function getWbFunnel(credentials, days) {
     for (const item of products) {
       const id = String(item.product?.nmId || "");
       if (!id || Object.hasOwn(result[current].byProduct, id)) throw new Error("Дубли или отсутствующий nmId в воронке WB.");
-      for (const [date, kind] of [[current, "selected"], [prior, "past"]]) {
+      for (const [index, kind] of ["selected", "past"].entries()) {
+        const date = days[index];
         const stats = item.statistic?.[kind];
-        if (stats?.period?.start !== date || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
+        if (stats?.period?.start !== starts[index] || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
         result[date].byProduct[id] = {
           category: item.product.subjectName || "Без категории", orders: fact(stats.orderCount),
           orderRub: fact(stats.orderSum), carts: fact(stats.cartCount)
@@ -433,6 +457,19 @@ async function getWbFunnel(credentials, days) {
     if (products.length < 1000) return result;
   }
   throw new Error("Не удалось выгрузить все страницы воронки WB.");
+}
+
+async function getWbOverviewOrders(credentials, bounds) {
+  const [end, previousEnd] = [isoDate(bounds.end), isoDate(bounds.previousEnd)];
+  const start = isoDate(bounds.currentStart);
+  const result = await getWbFunnel(credentials, [end, previousEnd], [start, isoDate(bounds.previousStart)]);
+  const current = Object.values(result[end].byProduct);
+  const previous = Object.values(result[previousEnd].byProduct);
+  return { records: current.length, overviewOrders: {
+    start, end, orders: total(current.map((row) => row.orders)),
+    ordersRevenue: total(current.map((row) => row.orderRub)),
+    previousOrders: total(previous.map((row) => row.orders))
+  }};
 }
 
 async function getWbPrices(credentials) {
@@ -522,17 +559,20 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const eligible = [...catalog].filter(([, row]) => [7, 9, 11].includes(Number(row.status))).map(([id]) => id).sort();
   const scanKey = createHash("sha256").update(JSON.stringify([eligible, mainPlacements])).digest("hex");
   const prior = previousScan?.key === scanKey ? previousScan : null;
-  const continuing = prior?.cursor > 0;
+  const continuing = prior?.cursor > 0 || Boolean(prior?.retryAt);
   const start = continuing ? prior.start : isoDate(bounds.currentStart);
   const end = continuing ? prior.end : isoDate(bounds.end);
   const reportDays = continuing ? prior.days : days;
-  const entries = continuing || prior?.end === end ? { ...prior.entries } : {};
+  const resumeEntries = continuing || (prior?.complete === false && prior.start === start && prior.end === end);
+  const entries = resumeEntries ? { ...prior.entries } : {};
   let cursor = prior?.cursor || 0;
   let failure = "";
+  let retryAt = previousScan?.retryAt > Date.now() ? previousScan.retryAt : null;
   // Each request accepts at most 50 campaign IDs. WB may rate-limit fullstats, so retry a package
   // before saving the cursor and continuing in the next synchronization cycle.
-  for (; cursor < eligible.length; cursor += 50) {
-    const ids = eligible.slice(cursor, cursor + 50);
+  for (; cursor < eligible.length && !retryAt; cursor += 50) {
+    const ids = eligible.slice(cursor, cursor + 50).filter((id) => !Number.isFinite(entries[id]?.spend));
+    if (!ids.length) continue;
     const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
     try {
       const body = await requestWbFullStats(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, wbHeaders(credentials));
@@ -541,7 +581,8 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
       for (const id of ids) entries[id] = parsed[id] || null;
     } catch (error) {
-      failure = error.status === 429 ? error.message : error.message;
+      failure = error.message;
+      if (error.status === 429) retryAt = error.retryAt;
       if (error.status === 400) {
         for (const id of ids) entries[id] = null;
         continue;
@@ -549,6 +590,7 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       break;
     }
   }
+  if (retryAt) failure = `Лимит WB. Загрузка продолжится не раньше ${new Date(retryAt).toLocaleTimeString("ru-RU", { timeZone: "Europe/Moscow" })} МСК.`;
   const verified = eligible.filter((id) => Number.isFinite(entries[id]?.spend)).length;
   const complete = !failure && verified === eligible.length;
   const campaigns = [...catalog].map(([id, row]) => {
@@ -572,7 +614,7 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const advertisingDays = complete
     ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
   return {
-    campaigns, advertisingDays, scan: { key: scanKey, cursor: cursor >= eligible.length ? 0 : cursor, entries, start, end, days: reportDays },
+    campaigns, advertisingDays, scan: { key: scanKey, cursor: cursor >= eligible.length ? 0 : cursor, entries, start, end, days: reportDays, retryAt, complete },
     overviewComplete: complete, records: campaigns.length,
     message: `РК: ${campaigns.length}; расходы подтверждены для ${verified} из ${eligible.length}. ${failure}`.trim()
   };
@@ -589,13 +631,18 @@ async function syncWildberries(credentials, connection, existingProducts) {
     ? capability("ok", `Получен контент ${cards.length} карточек`, cards.length)
     : capability("unavailable", "Контент карточек недоступен для этого токена.");
   const stockData = await collect("stocks", capabilityStatus, warnings, () => getWbStocks(credentials), true);
-  const salesData = await collect("orders", capabilityStatus, warnings, () => getWbSales(credentials, bounds), true);
+  const salesData = await collect("orders", capabilityStatus, warnings, () =>
+    getWbSales(credentials, bounds), true, connection.capabilityStatus?.orders);
   const reviews = await collect("reviews", capabilityStatus, warnings, () => getWbReviews(credentials), true);
   const campaignData = await collect("advertising", capabilityStatus, warnings, () =>
-    getWbCampaigns(credentials, bounds, connection.advertisingScan, days, connection.mainPlacements || []), true);
+    getWbCampaigns(credentials, bounds, connection.advertisingScan, days, connection.mainPlacements || []),
+    true, connection.capabilityStatus?.advertising);
   if (campaignData && !campaignData.overviewComplete) warnings.push(`Реклама: ${campaignData.message}`);
   const prices = await collect("prices", capabilityStatus, warnings, () => getWbPrices(credentials), true);
-  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () => getWbFunnel(credentials, days), true);
+  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () =>
+    getWbFunnel(credentials, days), true, connection.capabilityStatus?.dailyFunnel);
+  await collect("overviewOrders", capabilityStatus, warnings, () =>
+    getWbOverviewOrders(credentials, bounds), true, connection.capabilityStatus?.overviewOrders);
   const salesDates = Array.from({ length: 30 }, (_, index) => shiftDay(days[0], -index));
   const sold = wbSaleDays(salesData?.sales, salesDates);
   const recentSales = new Map();
@@ -628,8 +675,8 @@ async function syncWildberries(credentials, connection, existingProducts) {
       leadTimeDays: previousProduct?.leadTimeDays || 14, safetyStockDays: previousProduct?.safetyStockDays || 7,
       price: prices?.get(nmId) ?? previousProduct?.price ?? 0,
       priceObserved: prices?.has(nmId) === true, cost: previousProduct?.cost || 0,
-      current: salesData ? metricFor(salesData.current, sku, nmId) : previousProduct?.current || emptyMetrics(),
-      previous: salesData ? metricFor(salesData.previous, sku, nmId) : previousProduct?.previous || emptyMetrics()
+      current: salesData ? { ordersRevenue: 0, ...metricFor(salesData.current, nmId, sku) } : previousProduct?.current || emptyMetrics(),
+      previous: salesData ? { ordersRevenue: 0, ...metricFor(salesData.previous, nmId, sku) } : previousProduct?.previous || emptyMetrics()
     };
   });
   const campaigns = campaignData?.campaigns.map((campaign) => ({ ...campaign, marketplace: "wildberries", accountId: connection.id }));

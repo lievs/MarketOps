@@ -3,6 +3,7 @@ import path from "node:path";
 import { createDemoState } from "./demo-data.mjs";
 import { ensureAgents } from "./agents.mjs";
 import { analyzeState } from "./analytics.mjs";
+import { buildOverview } from "./overview.mjs";
 import { defaultMarketProfile } from "./market-intelligence.mjs";
 
 function retainDailyFacts(history, incoming, days = 40) {
@@ -540,6 +541,31 @@ export class JsonStore {
     const observedAt = data.syncedAt || new Date().toISOString();
     const previousProducts = new Map((this.state.products || []).filter((product) => product.accountId === connectionId).map((product) => [String(product.sku), product]));
     const previousCampaigns = new Map((this.state.campaigns || []).filter((campaign) => campaign.accountId === connectionId).map((campaign) => [String(campaign.id), campaign]));
+    const connection = (this.state.connections || []).find((item) => item.id === connectionId);
+    if (connection?.marketplace === "wildberries" && connection.dataMode === "api" && data.capabilityStatus) {
+      const next = data.capabilityStatus;
+      const ordersReady = next.orders?.state === "ok" && next.products?.state === "ok";
+      const adsReady = next.advertising?.overviewComplete === true;
+      const snapshots = { ...connection.overviewSnapshots };
+      if (!ordersReady || !adsReady) {
+        const [saved] = buildOverview({
+          connections: [connection], products: [...previousProducts.values()], campaigns: [...previousCampaigns.values()]
+        }).accounts;
+        if (!ordersReady && saved && saved.metrics.orders !== null && !saved.ordersSnapshotAt) {
+          const { orders, ordersRevenue, revenue, previousOrders, previousRevenue } = saved.metrics;
+          snapshots.orders = { orders, ordersRevenue, revenue, previousOrders, previousRevenue,
+            at: connection.capabilityStatus.orders.updatedAt || connection.lastSyncAt, periodKey: saved.periodKey };
+        }
+        if (!adsReady && saved && saved.metrics.adSpend !== null && !saved.adsSnapshotAt) {
+          const { adSpend, advertisingCarts } = saved.metrics;
+          snapshots.ads = { adSpend, advertisingCarts, at: connection.capabilityStatus.advertising.updatedAt || connection.lastSyncAt,
+            window: saved.basketWindow };
+        }
+      }
+      if (ordersReady) delete snapshots.orders;
+      if (adsReady) delete snapshots.ads;
+      connection.overviewSnapshots = snapshots;
+    }
     const changes = [];
     const record = (entityType, entityId, entityName, field, before, after, source = "marketplace-sync") => {
       if (before == null || after == null || before === "" || String(before) === String(after)) return;
@@ -579,7 +605,6 @@ export class JsonStore {
         ...data.campaigns
       ];
     }
-    const connection = (this.state.connections || []).find((item) => item.id === connectionId);
     if (connection) {
       connection.capabilityStatus = data.capabilityStatus || connection.capabilityStatus || {};
       if (data.advertisingScan) connection.advertisingScan = data.advertisingScan;

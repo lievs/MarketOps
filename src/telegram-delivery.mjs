@@ -1,10 +1,11 @@
 import { randomUUID } from "node:crypto";
 import { buildMonitoringReport, moscowDay } from "./monitoring.mjs";
+import { buildOverview } from "./overview.mjs";
 
 const display = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 const signed = (number) => `${number > 0 ? "+" : ""}${display.format(number)}`;
 
-export function formatMonitoringDaily(report, alerts, settings = {}) {
+export function formatMonitoringDaily(report, alerts, settings = {}, overview = null) {
   const selected = new Set(settings.reportSections || ["summary", "kpis", "categories", "stock", "finance"]);
   const metricLine = (item) => {
     if (item.value === null) return `• ${item.label} · н/д`;
@@ -32,6 +33,15 @@ export function formatMonitoringDaily(report, alerts, settings = {}) {
       }
     }
     if (selected.has("advertising")) {
+      const ad = overview?.accounts.find((item) => item.id === account.id && item.marketplace === "wildberries");
+      if (ad) {
+        const partial = ad.metrics.adSpend === null ? ad.advertisingProgress : null;
+        const metrics = partial || ad.metrics;
+        const window = partial ? [partial.start, partial.end].filter(Boolean).join(" — ") : ad.basketWindow?.replace("/", " — ");
+        lines.push("", `Реклама WB${partial ? " · загруженные РК" : ""}${window ? ` · ${window}` : ""}`,
+          `• Цена корзины · ${metrics.basketPrice == null ? "н/д" : display.format(metrics.basketPrice) + " ₽"}`,
+          `• Доля главной · ${metrics.homePageSharePercent == null ? "н/д" : display.format(metrics.homePageSharePercent) + "%"}`);
+      }
       const breaches = alerts.advertising.filter((item) => item.accountId === account.id);
       if (breaches.length) lines.push("", "Превышения в РК", ...breaches.map(alertLine));
     }
@@ -63,9 +73,17 @@ export function dailyReportDue(notifications, now) {
   if (!notifications?.dailyReportEnabled) return false;
   const time = new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hourCycle: "h23" }).format(now);
   const target = /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(notifications.dailyReportTime) ? notifications.dailyReportTime : "09:00";
-  const sent = notifications.lastDailySentAt && Date.parse(notifications.lastDailySentAt);
-  const lastDay = notifications.lastDailyScheduleDay || (sent ? moscowDay(new Date(sent)) : null);
-  return lastDay !== moscowDay(now) && time >= target;
+  return notifications.lastDailyScheduleDay !== moscowDay(now) && time >= target;
+}
+
+export async function dispatchTelegramBridge(token, repository = "lievs/MarketOps", ref = "master") {
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repository)) throw new Error("Некорректное имя репозитория Telegram bridge.");
+  const response = await fetch(`https://api.github.com/repos/${repository}/actions/workflows/telegram-bridge.yml/dispatches`, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, Accept: "application/vnd.github+json", "Content-Type": "application/json" },
+    body: JSON.stringify({ ref }), redirect: "error", signal: AbortSignal.timeout(8_000)
+  });
+  if (!response.ok) throw new Error(`GitHub Actions вернул HTTP ${response.status}.`);
 }
 
 export function nextTelegramJob(state, alerts, now = new Date(), journal = []) {
@@ -80,7 +98,7 @@ export function nextTelegramJob(state, alerts, now = new Date(), journal = []) {
   if (settings.manualReportRequest?.status === "queued") {
     const connections = (state.connections || []).filter((account) => account.enabled && account.dataMode !== "demo");
     const report = buildMonitoringReport({ ...state, connections }, now);
-    const text = formatMonitoringDaily(report, alerts, settings);
+    const text = formatMonitoringDaily(report, alerts, settings, buildOverview({ ...state, connections }));
     return {
       id: settings.manualReportRequest.id, kind: "manual", index: 0,
       messages: telegramMessages(text)
@@ -89,7 +107,7 @@ export function nextTelegramJob(state, alerts, now = new Date(), journal = []) {
   const connections = (state.connections || []).filter((account) => account.enabled && account.dataMode !== "demo");
   if (connections.length && dailyReportDue(settings, now)) {
     const report = buildMonitoringReport({ ...state, connections }, now);
-    const text = formatMonitoringDaily(report, alerts, settings);
+    const text = formatMonitoringDaily(report, alerts, settings, buildOverview({ ...state, connections }));
     const selected = new Set(settings.reportSections || []);
     const entries = journal.filter((item) => item.at && moscowDay(new Date(item.at)) === report.day);
     const changes = selected.has("journal") && entries.length

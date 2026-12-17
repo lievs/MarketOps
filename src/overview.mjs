@@ -15,10 +15,10 @@ function groupByAccount(items) {
   return groups;
 }
 
-function finishMetrics(metrics) {
+function finishMetrics(metrics, aligned = true) {
   return {
     ...metrics,
-    drr: metrics.revenue > 0 && metrics.adSpend !== null ? metrics.adSpend / metrics.revenue * 100 : null
+    drr: aligned && metrics.revenue > 0 && metrics.adSpend !== null ? metrics.adSpend / metrics.revenue * 100 : null
   };
 }
 
@@ -36,6 +36,15 @@ function basketMetrics(adSpend, advertisingCarts) {
   };
 }
 
+function homeMetrics(campaigns) {
+  const impressions = completeSum(campaigns.map((campaign) => campaign.impressions));
+  const main = completeSum(campaigns.map((campaign) => campaign.mainPageImpressions ??
+    (Number.isFinite(campaign.homePageSharePercent) && Number.isFinite(campaign.impressions)
+      ? campaign.impressions * campaign.homePageSharePercent / 100 : null)));
+  return { impressions, mainPageImpressions: main,
+    homePageSharePercent: impressions > 0 && main !== null && main <= impressions ? main / impressions * 100 : null };
+}
+
 export function buildOverview(state) {
   const productsByAccount = groupByAccount(state.products);
   const campaignsByAccount = groupByAccount(state.campaigns);
@@ -47,18 +56,21 @@ export function buildOverview(state) {
     const products = productsByAccount.get(id) || [];
     const campaigns = (campaignsByAccount.get(id) || []).filter((campaign) =>
       marketplace !== "wildberries" || campaign.wbStatus !== 4);
-    const apiReady = mode === "api" && lastSyncAt && connection.status !== "error";
+    const apiReady = mode === "api" && lastSyncAt && (marketplace === "wildberries" || connection.status !== "error");
     const read = (module) => apiReady && capabilityStatus[module]?.state === "ok";
     const salesReady = mode !== "api" || (read("orders") && read("products") &&
       (marketplace !== "ozon" || (capabilityStatus.orders.overviewComplete ?? capabilityStatus.orders.records < 1000)));
     const advertisingReady = mode === "demo" ||
       (read("advertising") && capabilityStatus.advertising.overviewComplete === true);
-    const adSpend = advertisingReady ? (campaigns.length ? completeSum(campaigns.map((campaign) => campaign.spend)) : 0) : null;
+    const ordersSnapshot = !salesReady ? connection.overviewSnapshots?.orders : null;
+    const adsSnapshot = !advertisingReady ? connection.overviewSnapshots?.ads : null;
+    const adSpend = advertisingReady ? (campaigns.length ? completeSum(campaigns.map((campaign) => campaign.spend)) : 0) : adsSnapshot?.adSpend ?? null;
     let advertisingCarts = null;
     if (marketplace === "wildberries" && advertisingReady) {
       advertisingCarts = campaigns.length ? completeSum(campaigns.map((campaign) =>
         Number.isSafeInteger(campaign.carts) && campaign.carts >= 0 ? campaign.carts : null)) : 0;
     }
+    if (adsSnapshot) advertisingCarts = adsSnapshot.advertisingCarts;
     function productTotal(period, field) {
       if (!salesReady) return null;
       return completeSum(products.map((product) => {
@@ -69,6 +81,16 @@ export function buildOverview(state) {
         return product.overviewFacts[key];
       }));
     }
+    const savedOrders = ordersSnapshot
+      ? Object.fromEntries(["orders", "ordersRevenue", "revenue", "previousOrders", "previousRevenue"].map((key) => [key, ordersSnapshot[key]]))
+      : {};
+    const funnelData = capabilityStatus.overviewOrders?.overviewOrders;
+    const funnel = apiReady && (read("overviewOrders") ||
+      funnelData?.end === lastSyncAt.slice(0, 10)) ? funnelData : null;
+    const funnelOrders = funnel && Number.isFinite(funnel.ordersRevenue) ? {
+      orders: funnel.orders, ordersRevenue: funnel.ordersRevenue, previousOrders: funnel.previousOrders
+    } : {};
+    const home = homeMetrics(marketplace === "wildberries" && advertisingReady ? campaigns : []);
     const metrics = finishMetrics({
       orders: productTotal("current", "orders"),
       ordersRevenue: productTotal("current", "ordersRevenue"),
@@ -76,9 +98,13 @@ export function buildOverview(state) {
       adSpend,
       ...basketMetrics(adSpend, advertisingCarts),
       previousOrders: productTotal("previous", "orders"),
-      previousRevenue: productTotal("previous", "revenue")
-    });
+      previousRevenue: productTotal("previous", "revenue"),
+      ...savedOrders, ...funnelOrders, ...home
+    }, !ordersSnapshot && !adsSnapshot && (!connection.advertisingScan?.end ||
+      connection.advertisingScan.end === capabilityStatus.orders?.updatedAt?.slice(0, 10)));
     const scan = connection.advertisingScan;
+    const verified = Object.values(scan?.entries || {}).filter((entry) => Number.isFinite(entry?.spend));
+    const verifiedSpend = completeSum(verified.map((entry) => entry.spend));
     const basketWindow = mode === "api"
       ? (scan?.start && scan?.end ? `${scan.start}/${scan.end}`
         : (capabilityStatus.advertising?.updatedAt || lastSyncAt)?.slice(0, 10) || null)
@@ -86,9 +112,15 @@ export function buildOverview(state) {
     return {
       id, marketplace, name: label || accountName || id, accountName, mode, lastSyncAt,
       status: connection.status, included: hasWork ? mode !== "demo" : mode === "demo",
-      periodKey: mode === "api" && capabilityStatus.orders?.updatedAt
-        ? capabilityStatus.orders.updatedAt.slice(0, 10) : null,
-      basketWindow, metrics
+      periodKey: ordersSnapshot?.periodKey ?? (mode === "api" && capabilityStatus.orders?.updatedAt
+        ? capabilityStatus.orders.updatedAt.slice(0, 10) : null),
+      basketWindow: adsSnapshot?.window ?? basketWindow, metrics,
+      ordersSnapshotAt: ordersSnapshot?.at || null,
+      adsSnapshotAt: adsSnapshot?.at || null,
+      advertisingProgress: !advertisingReady && marketplace === "wildberries" && scan
+        ? { message: capabilityStatus.advertising?.message, spend: verifiedSpend, start: scan.start, end: scan.end,
+          ...basketMetrics(verifiedSpend, completeSum(verified.map((item) => item.carts))), ...homeMetrics(verified) }
+        : null
     };
   });
 
@@ -106,5 +138,7 @@ export function buildOverview(state) {
   const wbComparable = comparableWindows(wbAccounts, "basketWindow");
   const wbSpend = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.adSpend)) : null;
   const wbCarts = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.advertisingCarts)) : null;
-  return { accounts, totals: finishMetrics({ ...totals, ...basketMetrics(wbSpend, wbCarts) }), comparable, sameRevenueSource };
+  const home = homeMetrics(wbComparable ? wbAccounts.map((account) => account.metrics) : []);
+  return { accounts, totals: finishMetrics({ ...totals, ...basketMetrics(wbSpend, wbCarts), ...home },
+    included.every((account) => account.metrics.drr !== null)), comparable, sameRevenueSource };
 }
