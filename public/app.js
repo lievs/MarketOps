@@ -833,30 +833,6 @@ function renderSystem() {
   $("#max-price-change").value = policy.maxPriceChangePercent || 10;
   $("#max-ad-spend").value = policy.maxDailyAdSpend || 5000;
   $("#system-status").innerHTML = `<div><span>Последний полный цикл</span><strong>${formatDate(automation.lastCycleAt)}</strong></div><div><span>Следующая проверка</span><strong>${automation.enabled === false ? "приостановлена" : formatDate(automation.nextCycleAt)}</strong></div><div><span>Внешняя запись</span><strong>${policy.enabled ? "разрешена в пределах политики" : "выключена · безопасный режим"}</strong></div>`;
-  const operations = state.dashboard.operations || {};
-  const alerts = operations.alerts || {};
-  const stats = operations.recommendationStats || {};
-  $("#operations-summary").innerHTML = [
-    ["Дневных срезов", operations.dailySnapshots?.length || 0],
-    ["Конкурентов", operations.competitors?.length || 0],
-    ["Запусков", operations.launches?.length || 0],
-    ["Поставщиков", operations.suppliers?.length || 0],
-    ["Готово к отгрузке", operations.readyToShip?.length || 0],
-    ["Документов на контроль", alerts.expiringDocuments || 0],
-    ["Рекомендаций ожидают решения", stats.pending || 0],
-    ["Отслежено результатов", stats.tracked || 0],
-    ["Точность по факту", stats.accuracy === null || stats.accuracy === undefined ? "нет базы" : `${stats.accuracy}%`]
-  ].map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
-  const list = (items, label, field = "name") => (items || []).slice(0, 5).map((item) => `<span class="capability ok">${escapeHtml(item[field] || item.title || item.id)}${item.status ? ` · ${escapeHtml(item.status)}` : ""}</span>`).join(" ") || `<span class="muted-copy">нет записей</span>`;
-  $("#operations-lists").innerHTML = `<div><strong>Конкуренты:</strong> ${list(operations.competitors)}</div><div><strong>Запуски:</strong> ${list(operations.launches)}</div><div><strong>Поставщики:</strong> ${list(operations.suppliers)}</div><div><strong>Документы:</strong> ${list(operations.complianceDocuments, "", "title")}</div><div><strong>Готово к отгрузке:</strong> ${list(operations.readyToShip, "", "sku")}</div>`;
-  const submitOperation = async (form, resource, body) => {
-    try { state.dashboard = await api(`/api/operations/${resource}`, { method: "POST", body: JSON.stringify(body) }); form.reset(); renderAll(); showToast("Запись сохранена"); }
-    catch (error) { showToast(error.message, "error"); }
-  };
-  $("#operations-competitor-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "competitors", { name: $("#operations-competitor-name").value.trim(), url: $("#operations-competitor-url").value.trim(), price: Number($("#operations-competitor-price").value) || null }); };
-  $("#launch-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "launches", { name: $("#launch-name").value.trim(), budget: Number($("#launch-budget").value) || 0, status: $("#launch-status").value }); };
-  $("#supplier-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "suppliers", { name: $("#supplier-name").value.trim(), contact: $("#supplier-contact").value.trim(), moq: Number($("#supplier-moq").value) || 0 }); };
-  $("#compliance-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "compliance", { title: $("#compliance-title").value.trim(), expiresAt: $("#compliance-expires").value || null, sku: $("#compliance-sku").value.trim() }); };
   const notifications = state.dashboard.notifications || {};
   $("#telegram-status").textContent = state.dashboard.integrations.telegram.connected ? `подключён ${state.dashboard.integrations.telegram.chatHint || ""}` : "не подключён";
   $("#telegram-urgent").checked = notifications.notifyUrgent !== false;
@@ -889,9 +865,6 @@ function renderSystem() {
   const executions = state.dashboard.executions || [];
   $("#execution-list").innerHTML = executions.length ? executions.map((execution) => { const simulated = execution.result?.type === "simulated_external"; return `<div class="execution-row"><span class="execution-state ${execution.status} ${simulated ? "simulated" : ""}">${execution.status === "rolled_back" ? "Отменено" : simulated ? "Симуляция" : "Выполнено"}</span><div><strong>${escapeHtml(execution.title)}</strong><p>${escapeHtml(execution.operation?.type || "operation")} · ${formatDate(execution.executedAt)}${simulated ? " · на маркетплейс не отправлялось" : ""}</p></div>${execution.rollback && !execution.rolledBackAt && hasPermission("execute") ? `<button class="small-button" data-rollback="${escapeHtml(execution.id)}">Откатить</button>` : ""}</div>`; }).join("") : `<div class="empty-state">Исполненных операций пока нет.</div>`;
   $$('[data-rollback]').forEach((button) => button.addEventListener("click", () => rollbackExecutionRequest(button.dataset.rollback)));
-  const fieldLabels = { price: "Цена", name: "Название", photosCount: "Количество фото", descriptionLength: "Длина описания", status: "Статус РК", bid: "Ставка", basketPrice: "Цена корзины" };
-  const journal = state.dashboard.changeJournal || [];
-  $("#change-journal-list").innerHTML = journal.length ? journal.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(fieldLabels[entry.field] || entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)} · ${escapeHtml(entry.source || "синхронизация")}</p></div></div>`).join("") : `<div class="empty-state">Изменений между синхронизациями пока не обнаружено.</div>`;
   const trackers = state.dashboard.competitorTrackers || [];
   $("#competitor-list").innerHTML = trackers.length ? trackers.map((tracker) => `<div class="execution-row"><span class="execution-state ${tracker.status === "ok" ? "" : tracker.status === "unavailable" ? "rolled_back" : "simulated"}">${tracker.marketplace === "ozon" ? "Ozon" : "WB"}</span><div><strong>${escapeHtml(tracker.name)}</strong><p>${tracker.currentPrice ? `${money.format(tracker.currentPrice)}${tracker.priceChangePercent === null || tracker.priceChangePercent === undefined ? "" : ` · ${tracker.priceChangePercent >= 0 ? "+" : ""}${number.format(tracker.priceChangePercent)}%`}` : "Цена не получена"} · ${tracker.lastCheckedAt ? formatDate(tracker.lastCheckedAt) : "не проверялся"}${tracker.lastError ? ` · ${escapeHtml(tracker.lastError)}` : ""}</p><a href="${escapeHtml(tracker.url)}" target="_blank" rel="noopener noreferrer">Открыть карточку</a></div><button class="small-button" data-remove-competitor="${escapeHtml(tracker.id)}">Удалить</button></div>`).join("") : `<div class="empty-state">Конкуренты ещё не добавлены.</div>`;
   $$('[data-remove-competitor]').forEach((button) => button.addEventListener("click", () => removeCompetitor(button.dataset.removeCompetitor)));
@@ -1383,8 +1356,6 @@ function bindEvents() {
   $("#discover-market").addEventListener("click", discoverMarketNiches);
   $("#import-market-file").addEventListener("click", () => $("#market-file-input").click());
   $("#market-file-input").addEventListener("change", (event) => importMarketObservations(event.target.files[0]));
-  $("#import-competitors").addEventListener("click", () => $("#competitor-file").click());
-  $("#competitor-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#competitor-page-import").addEventListener("click", () => $("#competitor-page-file").click());
   $("#competitor-page-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#check-competitors-page").addEventListener("click", checkCompetitors);
@@ -1395,8 +1366,6 @@ function bindEvents() {
       event.currentTarget.reset(); renderAll(); showToast("Конкурент добавлен");
     } catch (error) { showToast(error.message, "error"); }
   });
-  $("#import-ready-to-ship").addEventListener("click", () => $("#ready-to-ship-file").click());
-  $("#ready-to-ship-file").addEventListener("change", (event) => importReadyToShipExcel(event.target.files[0]));
   $("#download-market-template").addEventListener("click", downloadMarketTemplate);
   $("#clear-market-demo").addEventListener("click", clearMarketDemo);
   $("#scenario-candidate").addEventListener("change", (event) => setScenarioCandidate(event.target.value));

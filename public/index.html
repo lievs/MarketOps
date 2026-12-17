@@ -401,19 +401,6 @@
               <button class="primary-button" id="run-system">Запустить полный цикл</button>
             </div>
             <div class="system-grid">
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Операционный контур</span><h2>Запуски, конкуренты и контроль результата</h2></div><span class="period-chip">только рекомендации</span></div>
-                <div id="operations-summary" class="ad-summary"></div>
-                <p class="panel-copy">Здесь сохраняются дневные срезы, ручные наблюдения конкурентов, запуски товаров, поставщики, документы и план/факт рекомендаций. Изменения в кабинетах автоматически не выполняются.</p>
-                <div class="operation-forms">
-                  <form id="operations-competitor-form" class="inline-settings"><strong>Наблюдение конкурента</strong><input id="operations-competitor-name" placeholder="Название / продавец" required><input id="operations-competitor-url" placeholder="Ссылка на карточку"><input id="operations-competitor-price" type="number" min="0" placeholder="Цена"><button class="secondary-button" type="submit">Добавить</button><input id="competitor-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" type="button" id="import-competitors">Импорт Excel</button></form>
-                  <form id="launch-form" class="inline-settings"><strong>Запуск товара</strong><input id="launch-name" placeholder="Товар / гипотеза" required><input id="launch-budget" type="number" min="0" placeholder="Бюджет"><select id="launch-status"><option value="idea">Идея</option><option value="validation">Проверка</option><option value="sample">Образец</option><option value="test-batch">Тестовая партия</option></select><button class="secondary-button" type="submit">Добавить</button></form>
-                  <form id="supplier-form" class="inline-settings"><strong>Поставщик</strong><input id="supplier-name" placeholder="Название" required><input id="supplier-contact" placeholder="Контакт"><input id="supplier-moq" type="number" min="0" placeholder="MOQ"><button class="secondary-button" type="submit">Добавить</button></form>
-                  <form id="compliance-form" class="inline-settings"><strong>Документ</strong><input id="compliance-title" placeholder="Сертификат / декларация" required><input id="compliance-expires" type="date"><input id="compliance-sku" placeholder="Артикул"><button class="secondary-button" type="submit">Добавить</button></form>
-                  <div class="inline-settings"><strong>Готово к отгрузке</strong><input id="ready-to-ship-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" type="button" id="import-ready-to-ship">Импорт Excel</button></div>
-                </div>
-                <div id="operations-lists" class="panel-copy"></div>
-              </article>
               <article class="panel">
                 <div class="panel-header"><div><span class="eyebrow">Расписание</span><h2>Фоновая работа</h2></div><label class="switch"><input id="automation-enabled" type="checkbox"><span class="switch-track"></span></label></div>
                 <form id="automation-form" class="settings-form">
@@ -484,10 +471,6 @@
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Контроль изменений</span><h2>Журнал исполнений</h2></div><span class="period-chip">с поддержкой отката</span></div>
                 <div class="execution-list" id="execution-list"></div>
-              </article>
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Снимки API</span><h2>Изменения в кабинетах</h2></div><span class="period-chip">было → стало</span></div>
-                <div class="execution-list" id="change-journal-list"></div>
               </article>
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Рынок</span><h2>Мониторинг конкурентов</h2></div><button class="secondary-button" id="check-competitors">Проверить сейчас</button></div>
