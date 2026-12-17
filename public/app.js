@@ -63,6 +63,7 @@ function renderAll() {
   renderActions();
   renderMarketRadar();
   renderProducts();
+  if (state.view === "products") loadAbcReport();
   renderContentAudit();
   renderAds();
   renderConnections();
@@ -832,11 +833,55 @@ function renderProducts() {
     const marketplace = product.marketplace === "ozon" ? "Ozon" : "WB";
     return `<tr><td class="product-cell"><strong>${escapeHtml(product.name)} <span class="marketplace-badge ${product.marketplace === "ozon" ? "ozon" : ""}">${marketplace}</span></strong><span>${escapeHtml(product.sku)} · ID ${escapeHtml(product.nmId || product.productId || "—")}</span></td><td>${number.format(product.current.sales)} шт.</td><td>${trendCell(product.metrics.salesChange)}</td><td>${money.format(product.current.revenue)}</td><td>${number.format(product.stock)} шт.</td><td><span class="metric-status ${stockClass}">${stockDays === null ? "нет оценки" : `${number.format(stockDays)} дн.`}</span></td><td><span class="metric-status ${returnClass}">${product.metrics.returnRate === null ? "—" : `${number.format(product.metrics.returnRate)}%`}</span></td></tr>`;
   }).join("") || `<tr><td colspan="7">Товары не найдены.</td></tr>`;
-  const abc = state.dashboard.abcAnalysis || state.dashboard.dailyBrief?.abcAnalysis;
-  if (abc) {
-    $("#abc-method").textContent = abc.method;
-    $("#abc-summary").innerHTML = abc.summary.map((item) => `<div class="ad-mini"><span>Группа ${item.group}</span><strong>${item.products} SKU · ${money.format(item.revenue)}</strong></div>`).join("");
-    $("#abc-table").innerHTML = abc.rows.map((row) => `<tr><td><strong>${row.group || "нет данных"}</strong></td><td>${escapeHtml(row.sku || "—")}</td><td>${escapeHtml(row.name || "—")}</td><td>${money.format(row.revenue)}</td><td>${row.sharePercent === null ? "—" : `${number.format(row.sharePercent)}%`}</td><td>${row.cumulativePercent === null ? "—" : `${number.format(row.cumulativePercent)}%`}</td><td>${money.format(row.profit)}</td></tr>`).join("") || `<tr><td colspan="7">Для ABC-анализа нет выручки.</td></tr>`;
+}
+
+let abcRequest;
+async function loadAbcReport() {
+  abcRequest?.abort();
+  const request = new AbortController();
+  abcRequest = request;
+  const account = $("#abc-account");
+  const category = $("#abc-category");
+  const download = $("#abc-export");
+  download.removeAttribute("href");
+  const params = new URLSearchParams({
+    accountId: account.value, category: category.value,
+    group: $("#abc-group").value, query: $("#abc-query").value
+  });
+  $("#abc-method").textContent = "Загрузка отчёта…";
+  try {
+    const report = await api(`/api/reports/abc?${params}`, { signal: request.signal });
+    if (request.signal.aborted) return;
+    account.replaceChildren(...report.accounts.map((item) =>
+      new Option(`${item.marketplace === "ozon" ? "Ozon" : "WB"} · ${item.name}`, item.id)));
+    account.value = report.accountId;
+    category.replaceChildren(new Option("Все категории", ""), ...report.categories.map((name) => new Option(name, name)));
+    category.value = report.category;
+    const metadata = [report.mode === "demo" ? "Демо" : null, report.period,
+      report.updatedAt ? `Срез от ${formatDate(report.updatedAt)}` : null,
+      report.unclassified ? `Без класса: ${report.unclassified}` : null];
+    $("#abc-method").textContent = report.ready ? metadata.filter(Boolean).join(" · ") :
+      report.accountId ? "Для кабинета пока нет подтверждённого среза выручки." : "Нет активных кабинетов.";
+    const percent = (value) => value == null ? "—" : `${number.format(value)}%`;
+    const rubles = (value) => value == null ? "—" : money.format(value);
+    $("#abc-summary").innerHTML = report.ready && report.totalRevenue > 0
+      ? report.summary.map((item) => `<div class="ad-mini"><span>Группа ${item.group} · ${item.products} SKU</span><strong>${rubles(item.revenue)} · ${percent(item.sharePercent)}</strong></div>`).join("")
+      : "";
+    $("#abc-table").innerHTML = report.rows.map((row) => `<tr>
+      <td><strong>${row.group || "Без класса"}</strong></td><td>${escapeHtml(row.sku)}</td>
+      <td>${escapeHtml(row.name)}</td><td>${escapeHtml(row.category)}</td><td>${rubles(row.revenue)}</td>
+      <td>${percent(row.sharePercent)}</td><td>${percent(row.cumulativePercent)}</td>
+    </tr>`).join("") || '<tr><td colspan="7">Нет товаров по выбранным фильтрам.</td></tr>';
+    if (report.rows.length) {
+      params.set("accountId", report.accountId);
+      params.set("category", report.category);
+      download.href = `/api/reports/abc.csv?${params}`;
+    }
+  } catch (error) {
+    if (request.signal.aborted) return;
+    $("#abc-summary").replaceChildren();
+    $("#abc-table").replaceChildren();
+    $("#abc-method").textContent = error.message;
   }
 }
 
@@ -1467,6 +1512,7 @@ function switchView(view) {
   });
   const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "P&L и финансовая сверка", notifications: "Уведомления", journal: "Журнал изменений", system: "Настройки" };
   $("#page-title").textContent = titles[view];
+  if (view === "products" && state.dashboard) loadAbcReport();
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
 }
@@ -1607,6 +1653,10 @@ function bindEvents() {
   $("#choose-wb-reconciliation").addEventListener("click", () => $("#wb-reconciliation-file").click());
   $("#wb-reconciliation-file").addEventListener("change", (event) => importWbReconciliation(event.target.files[0]));
   $("#product-search").addEventListener("input", (event) => { state.productQuery = event.target.value; renderProducts(); });
+  $("#abc-account").addEventListener("change", () => { $("#abc-category").value = ""; loadAbcReport(); });
+  $("#abc-category").addEventListener("change", loadAbcReport);
+  $("#abc-group").addEventListener("change", loadAbcReport);
+  $("#abc-query").addEventListener("input", loadAbcReport);
   $("#content-search").addEventListener("input", (event) => { state.contentQuery = event.target.value; state.contentLimit = 30; renderContentAudit(); });
   $("#content-status-filter").addEventListener("change", (event) => { state.contentStatus = event.target.value; state.contentLimit = 30; renderContentAudit(); });
   $("#content-load-more").addEventListener("click", () => { state.contentLimit += 30; renderContentAudit(); });
