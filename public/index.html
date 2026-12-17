@@ -212,11 +212,25 @@
             <div class="section-intro">
               <div><span class="eyebrow">Ассортимент</span><h2>Товары</h2><p>Продажи, динамика и обеспеченность запасом в одном представлении.</p></div>
             </div>
+            <article class="panel panel-wide">
+              <div class="panel-header">
+                <div><h2>ABC-отчёт по выручке</h2><p class="panel-copy" id="abc-method" role="status"></p></div>
+                <a class="secondary-button button-link" id="abc-export" href="/api/reports/abc.csv" download>Скачать CSV</a>
+              </div>
+              <div class="inline-settings">
+                <label>Кабинет<select id="abc-account"></select></label>
+                <label>Категория<select id="abc-category"></select></label>
+                <label>Группа<select id="abc-group"><option value="">Все группы</option><option>A</option><option>B</option><option>C</option><option value="unknown">Без класса</option></select></label>
+                <label>Товар или артикул<input id="abc-query" type="search"></label>
+              </div>
+              <p class="panel-copy">Пороги накопленной выручки — 80% для A и 95% для A + B. Товар, который пересекает порог, входит в группу, которую он завершает.</p>
+              <div class="ad-summary" id="abc-summary"></div>
+              <div class="table-scroll"><table><thead><tr><th>Группа</th><th>Артикул</th><th>Товар</th><th>Категория</th><th>Выручка</th><th>Доля</th><th>Накопленная доля</th></tr></thead><tbody id="abc-table"></tbody></table></div>
+            </article>
             <div class="table-card">
               <div class="table-toolbar"><input id="product-search" type="search" placeholder="Найти товар или артикул" aria-label="Поиск товара" /></div>
               <div class="table-scroll"><table><thead><tr><th>Товар</th><th>Продажи</th><th>Динамика</th><th>Выручка</th><th>Остаток</th><th>Покрытие</th><th>Возвраты</th></tr></thead><tbody id="products-table"></tbody></table></div>
             </div>
-            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">ABC-анализ</span><h2>Концентрация выручки по артикулам</h2></div><span class="period-chip" id="abc-method"></span></div><div class="ad-summary" id="abc-summary"></div><div class="table-scroll"><table><thead><tr><th>Группа</th><th>Артикул</th><th>Товар</th><th>Выручка</th><th>Доля</th><th>Накопленная доля</th><th>Прибыль</th></tr></thead><tbody id="abc-table"></tbody></table></div></article>
           </section>
 
           <section class="view" id="view-content">

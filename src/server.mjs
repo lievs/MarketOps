@@ -5,6 +5,7 @@ import { readFile } from "node:fs/promises";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { analyzeState } from "./analytics.mjs";
 import { buildOverview } from "./overview.mjs";
+import { abcReportCsv, buildAbcReport } from "./abc-report.mjs";
 import { buildAgentView } from "./agents.mjs";
 import { importProductRows } from "./importer.mjs";
 import { JsonStore } from "./store.mjs";
@@ -421,6 +422,17 @@ async function persistAgentAiAnalysis(result) {
 async function handleApi(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/health") {
     return sendJson(response, 200, { status: "ok", service: "marketplace-operations-center" });
+  }
+  if (request.method === "GET" && ["/api/reports/abc", "/api/reports/abc.csv"].includes(pathname)) {
+    if (!requirePermission(response, "view")) return;
+    const params = new URL(request.url, "http://localhost").searchParams;
+    const report = buildAbcReport(store.get(), Object.fromEntries(params));
+    if (pathname.endsWith(".csv")) {
+      response.writeHead(200, { "Content-Type": "text/csv; charset=utf-8", "Cache-Control": "no-store",
+        "Content-Disposition": 'attachment; filename="marketops-abc.csv"' });
+      return response.end(abcReportCsv(report));
+    }
+    return sendJson(response, 200, report);
   }
   if (request.method === "GET" && pathname === "/api/telegram/brief") {
     if (!process.env.TELEGRAM_BRIDGE_SECRET) return sendJson(response, 503, { error: "Telegram bridge не настроен на сервере." });
