@@ -267,6 +267,7 @@ async function collect(name, statuses, warnings, task, optional = true, previous
     if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
     if (result?.overviewOrders) statuses[name].overviewOrders = result.overviewOrders;
     if (result?.placementCodes) statuses[name].placementCodes = result.placementCodes;
+    if (result?.placementCoverage) statuses[name].placementCoverage = result.placementCoverage;
     return result;
   } catch (error) {
     const message = error.message || String(error);
@@ -573,8 +574,13 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const prior = legacy || previousScan?.placementsKey === placementsKey ? previousScan : null;
   const todayStart = isoDate(bounds.currentStart);
   const todayEnd = isoDate(bounds.end);
-  const continuing = prior && !prior.complete && (prior.pending || prior.cursor > 0 || prior.retryAt ||
-    (prior.start === todayStart && prior.end === todayEnd));
+  const needsPlacementRefresh = (entry) => Number.isFinite(entry?.spend) &&
+    !Array.isArray(entry.placementCodes) && !entry.placementRefreshUnavailable;
+  const sameWindow = prior?.start === todayStart && prior.end === todayEnd;
+  const refreshingPlacements = prior && (prior.placementRefreshPending || sameWindow) &&
+    eligible.some((id) => needsPlacementRefresh(prior.entries?.[id]));
+  const continuing = refreshingPlacements || (prior && !prior.complete &&
+    (prior.pending || prior.cursor > 0 || prior.retryAt || sameWindow));
   const start = continuing ? prior.start : todayStart;
   const end = continuing ? prior.end : todayEnd;
   const reportDays = continuing ? prior.days : days;
@@ -588,8 +594,10 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   let failure = "";
   let retryAt = previousScan?.retryAt > now ? previousScan.retryAt : null;
   // An absent row leaves spend unknown, but the campaign has been checked for this pass.
-  const pendingIds = eligible.filter((id) => !Object.hasOwn(entries, id) && !rejected.has(id));
-  pendingIds.sort((a, b) => statusOrder.indexOf(Number(catalog.get(a).status)) - statusOrder.indexOf(Number(catalog.get(b).status)));
+  const pendingIds = eligible.filter((id) => !rejected.has(id) &&
+    (!Object.hasOwn(entries, id) || needsPlacementRefresh(entries[id])));
+  pendingIds.sort((a, b) => statusOrder.indexOf(Number(catalog.get(a).status)) - statusOrder.indexOf(Number(catalog.get(b).status)) ||
+    Number(needsPlacementRefresh(entries[b])) - Number(needsPlacementRefresh(entries[a])));
   for (let offset = 0; offset < pendingIds.length && !retryAt; offset += 50) {
     const ids = pendingIds.slice(offset, offset + 50);
     const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
@@ -598,10 +606,25 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       const rows = Array.isArray(body) ? body : body.rows;
       if (!Array.isArray(rows)) throw new Error("Некорректный формат рекламы WB.");
       const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
-      for (const id of ids) entries[id] = parsed[id] || null;
+      for (const id of ids) {
+        if (needsPlacementRefresh(entries[id]) && !Number.isFinite(parsed[id]?.spend)) {
+          // Keep the confirmed spend if refreshing the placement data produces no usable spend.
+          if (parsed[id]) {
+            const { impressions, mainPageImpressions, homePageSharePercent, placementCodes } = parsed[id];
+            entries[id] = { ...entries[id], impressions, mainPageImpressions, homePageSharePercent, placementCodes };
+          } else {
+            entries[id] = { ...entries[id], placementRefreshUnavailable: true };
+          }
+        } else {
+          entries[id] = parsed[id] || null;
+        }
+      }
     } catch (error) {
       if (error.status === 400) {
-        for (const id of ids) rejected.add(id);
+        for (const id of ids) {
+          if (needsPlacementRefresh(entries[id])) entries[id] = { ...entries[id], placementRefreshUnavailable: true };
+          else rejected.add(id);
+        }
         rejection ||= error.message;
         continue;
       }
@@ -636,17 +659,25 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   });
   const observedCampaigns = eligible.map((id) => entries[id]);
   const placementCodes = [...new Set(observedCampaigns.flatMap((item) => item?.placementCodes || []))].sort().slice(0, 20);
+  const placementCoverage = {
+    pending: observedCampaigns.filter(needsPlacementRefresh).length,
+    unavailable: observedCampaigns.filter((item) => item?.placementRefreshUnavailable).length,
+    withoutBreakdown: observedCampaigns.filter((item) => item?.impressions > 0 && Array.isArray(item.placementCodes) &&
+      !item.placementCodes.length && !Number.isFinite(item.homePageSharePercent)).length,
+    nextRequestAt: retryAt
+  };
   const advertisingDays = complete
     ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
   return {
-    campaigns, advertisingDays, placementCodes,
-    scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete },
+    campaigns, advertisingDays, placementCodes, placementCoverage,
+    scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete,
+      placementRefreshPending: placementCoverage.pending > 0 },
     overviewComplete: complete, records: campaigns.length,
     message: [
       `РК: ${campaigns.length}; проверено ${checked} из ${eligible.length}, расходы подтверждены для ${verified}.`,
       checked > verified && `WB не передал подтверждённые расходы для ${checked - verified} проверенных РК.`,
       rejected.size && `WB отклонил запросы по ${rejected.size} РК (${rejection}).`,
-      pending && failure
+      (pending || placementCoverage.pending) && failure
     ].filter(Boolean).join(" ")
   };
 }

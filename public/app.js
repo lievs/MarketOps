@@ -914,13 +914,21 @@ function renderAds() {
   placementInfo.hidden = !wbAccounts.length;
   placementInfo.replaceChildren(...wbAccounts.map((account) => {
     const line = document.createElement("p");
-    const codes = account.capabilityStatus?.advertising?.placementCodes || [];
+    const advertising = account.capabilityStatus?.advertising;
+    const codes = advertising?.placementCodes || [];
+    const coverage = advertising?.placementCoverage;
     const source = codes.length ? `Коды размещений в ответе WB — ${codes.join(", ")}.` : "Полученные коды размещений пока отсутствуют.";
     const hasShare = campaigns.some((campaign) => campaign.accountId === account.id && Number.isFinite(campaign.homePageSharePercent));
     const hint = !hasShare && codes.length && !placementMap.length
       ? " Если WB выделяет главную отдельным кодом, укажите его в «Общая сводка → Настройки сводки»."
       : !hasShare ? " Для расчёта нужны показы на главной и общее число показов." : "";
-    line.textContent = `${account.label || account.accountName} · ${source}${hint}`;
+    const details = [
+      coverage?.pending > 0 && `Ожидают повторной проверки размещений — ${coverage.pending} РК.`,
+      coverage?.unavailable > 0 && `При повторной проверке WB не вернул пригодную разбивку по ${coverage.unavailable} РК.`,
+      coverage?.withoutBreakdown > 0 && `WB передал общее число показов без разбивки по ${coverage.withoutBreakdown} РК.`,
+      coverage?.pending > 0 && coverage.nextRequestAt && `Следующий запрос не раньше ${formatDate(coverage.nextRequestAt)}.`
+    ].filter(Boolean).join(" ");
+    line.textContent = [`${account.label || account.accountName} · ${source}${hint}`, details].filter(Boolean).join(" ");
     return line;
   }));
   $("#ads-max-drr").value = settings.targetDrr ?? 14;

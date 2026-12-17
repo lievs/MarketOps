@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { analyzeState } from "../src/analytics.mjs";
-import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, projectedStock, campaignDay, closedDays, importMonitoringFacts, promotionFacts } from "../src/monitoring.mjs";
+import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, projectedStock, campaignDay, closedDays, importMonitoringFacts, promotionFacts, shiftDay } from "../src/monitoring.mjs";
 import { acknowledgeTelegramPage, dailyReportDue, dispatchTelegramBridge, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
 import { compareCompetitor } from "../src/competitor-monitor.mjs";
 import { syncMarketplaceData } from "../src/marketplaces.mjs";
@@ -179,6 +179,47 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(batchRequests.length, 7);
   assert.equal(verified.capabilityStatus.advertising.overviewComplete, true);
   assert.equal(verified.monitoringDays[current].advertising.sum, 520);
+});
+
+test("WB повторно проверяет старую статистику размещений, сохраняя расходы и лимит", async (t) => {
+  const statsRequests = [];
+  const seller = account("legacy-wb");
+  const end = new Date().toISOString().slice(0, 10);
+  const days = closedDays();
+  seller.advertisingScan = {
+    placementsKey: "[]", start: shiftDay(end, -29), end, days, complete: false, pending: false,
+    retryAt: Date.now() + 60_000, recheckAt: Date.now() + 120_000,
+    entries: { 1: { spend: 30, impressions: 10 }, 2: { spend: 20, impressions: 5 }, 3: null,
+      4: { spend: 5, impressions: 15, placementCodes: [] } }
+  };
+  t.mock.method(globalThis, "fetch", async (value) => {
+    const url = new URL(value);
+    if (url.pathname.endsWith("/adverts")) {
+      return Response.json({ adverts: [1, 2, 3, 4].map((advertId) => ({ advertId, status: 9 })) });
+    }
+    if (url.pathname.endsWith("/fullstats")) {
+      statsRequests.push(url.searchParams.get("advertIds"));
+      return Response.json({ rows: [{ advertId: 1, date: days[0], nmId: 1, views: 10, mainPageImpressions: 2 }] });
+    }
+    return new Response(null, { status: 404 });
+  });
+
+  const paused = await syncMarketplaceData("wildberries", { token: "fake" }, seller);
+  assert.deepEqual(statsRequests, []);
+  assert.equal(paused.capabilityStatus.advertising.placementCoverage.pending, 2);
+  assert.equal(paused.campaigns[0].spend, 30);
+
+  const ready = { ...seller, advertisingScan: { ...paused.advertisingScan, retryAt: Date.now() - 1 } };
+  const refreshed = await syncMarketplaceData("wildberries", { token: "fake" }, ready);
+  assert.deepEqual(statsRequests, ["1,2"]);
+  assert.equal(refreshed.campaigns[0].homePageSharePercent, 20);
+  assert.equal(refreshed.campaigns[0].spend, 30);
+  assert.equal(refreshed.campaigns[1].spend, 20);
+  assert.equal(refreshed.campaigns[1].homePageSharePercent, undefined);
+  assert.deepEqual(refreshed.capabilityStatus.advertising.placementCoverage,
+    { pending: 0, unavailable: 1, withoutBreakdown: 1, nextRequestAt: null });
+  await syncMarketplaceData("wildberries", { token: "fake" }, { ...seller, advertisingScan: refreshed.advertisingScan });
+  assert.deepEqual(statsRequests, ["1,2"]);
 });
 
 test("MarketOps запускает bridge через GitHub Actions", async (t) => {
