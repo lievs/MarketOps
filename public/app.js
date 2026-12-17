@@ -936,7 +936,7 @@ function renderDailyReport() {
   const categories = (brief.categories || []).map((item) => `<tr><td><strong>${escapeHtml(item.name)}</strong><small>${item.products} SKU · остаток ${number.format(item.stock)} шт.</small></td><td>${number.format(item.orders)}<small>${metricTrend(item.orderChange)}</small><small>${money.format(item.ordersRevenue)} · ${metricTrend(item.ordersRevenueChange)}</small></td><td>${number.format(item.sales)} / ${money.format(item.revenue)}<small>${metricTrend(item.revenueChange)}</small></td><td>${item.drrToOrders === null ? "—" : `${number.format(item.drrToOrders)}%`} / ${item.drrToSales === null ? "—" : `${number.format(item.drrToSales)}%`}</td><td>${item.margin === null ? "—" : `${number.format(item.margin)}%`}<small>${money.format(item.marginRubles)}</small></td></tr>`).join("");
   const excess = (brief.excessStock || []).map((item) => `<li><strong>${escapeHtml(item.category)} · ${escapeHtml(item.name)}</strong><span>${escapeHtml(item.sku)} · ${item.marketplace === "ozon" ? "Ozon" : "WB"} · ${number.format(item.stock)} шт. · ${number.format(item.coverageDays)} дней</span></li>`).join("");
   $("#daily-report").innerHTML = `<div class="report-hero"><span class="eyebrow">${formatDate(brief.generatedAt)}</span><h3>${escapeHtml(brief.title)}</h3><p>${escapeHtml(brief.executiveSummary)}</p><p class="panel-copy">Период сравнения: ${escapeHtml(brief.periodBasis?.current || "текущий период")} против ${escapeHtml(brief.periodBasis?.previous || "предыдущего периода")}. ${escapeHtml(brief.periodBasis?.note || "")}</p></div><div class="report-kpi-grid">${kpis}</div><div class="report-category-block"><h4>Сводка по категориям</h4>${categories ? `<div class="table-scroll"><table><thead><tr><th>Категория</th><th>Заказы, шт./₽</th><th>Продажи, шт./₽</th><th>ДРР: заказы / продажи</th><th>Маржа, %/₽</th></tr></thead><tbody>${categories}</tbody></table></div>` : `<p>Категории не определены источником.</p>`}</div><div class="report-sections"><section><h4>Главное</h4><ul>${brief.highlights.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section><section><h4>Рекомендации для согласования</h4>${brief.decisions.length ? `<ol>${brief.decisions.map((item) => `<li><strong>${escapeHtml(item.title)}</strong><span>Контроль: ${escapeHtml(item.metric)} · срок ${item.dueDays} дн.</span></li>`).join("")}</ol>` : `<p>Рекомендаций нет.</p>`}</section><section><h4>Сток более 60 дней</h4>${excess ? `<ul class="excess-report-list">${excess}</ul>` : `<p>Артикулов с покрытием более 60 дней нет.</p>`}</section><section><h4>Качество данных</h4><p>Полнота экономики: ${brief.dataQuality.profitabilityCoverage}%</p><p>Доступных API-модулей: ${brief.dataQuality.apiModulesAvailable}</p><p>Пустые показатели не восстанавливаются догадками.</p></section></div>`;
-  $("#send-daily-report").disabled = !state.dashboard.integrations.telegram.connected || !hasPermission("approve");
+  $("#send-daily-report").disabled = !(state.dashboard.integrations.telegram.connected || state.dashboard.integrations.telegram.bridgeConfigured) || !hasPermission("approve");
 }
 
 function renderConnections() {
@@ -1343,7 +1343,12 @@ async function rollbackExecutionRequest(executionId) {
 }
 
 async function sendDailyReport() {
-  try { state.dashboard = await api("/api/reports/daily/send", { method: "POST" }); renderAll(); showToast("Отчёт отправлен в Telegram"); }
+  try {
+    const result = await api("/api/reports/daily/send", { method: "POST" });
+    state.dashboard = result;
+    renderAll();
+    showToast(result.telegramDelivery === "queued" ? "Отчёт поставлен в очередь Telegram bridge" : "Отчёт отправлен в Telegram");
+  }
   catch (error) { showToast(error.message, "error"); }
 }
 

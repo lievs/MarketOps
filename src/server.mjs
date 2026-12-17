@@ -181,7 +181,7 @@ async function confirmDelivery(id, index) {
   if (!patch) return false;
   await store.updateNotifications(patch);
   if (patch.deliveryJob === null) {
-    const titles = { test: "Тестовое сообщение доставлено", daily: "Дневная сводка доставлена", alerts: "Уведомления доставлены" };
+    const titles = { test: "Тестовое сообщение доставлено", daily: "Дневная сводка доставлена", manual: "Ручной отчёт доставлен", alerts: "Уведомления доставлены" };
     await store.addActivity({ type: "notification", status: "success", title: titles[settings.deliveryJob.kind], source: "telegram" });
   }
   return true;
@@ -985,6 +985,16 @@ async function handleApi(request, response, pathname) {
   }
   if (request.method === "POST" && pathname === "/api/reports/daily/send") {
     if (!requirePermission(response, "approve")) return;
+    if (process.env.TELEGRAM_BRIDGE_SECRET) {
+      const queued = await withDeliveryLock(async () => {
+        const previous = store.get().notifications.manualReportRequest;
+        if (previous?.status === "queued") return previous;
+        const request = { id: randomUUID(), status: "queued", requestedAt: new Date().toISOString() };
+        await store.updateNotifications({ manualReportRequest: request });
+        return request;
+      });
+      return sendJson(response, 202, { ...dashboardPayload(), telegramDelivery: "queued", manualReportRequest: queued });
+    }
     const credentials = vault.get("integration-telegram");
     if (!credentials) return sendJson(response, 409, { error: "Сначала подключите Telegram." });
     const brief = dashboardPayload().dailyBrief;

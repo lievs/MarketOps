@@ -77,6 +77,15 @@ export function nextTelegramJob(state, alerts, now = new Date(), journal = []) {
       messages: ["MarketOps · тестовое сообщение. Telegram-уведомления работают."]
     };
   }
+  if (settings.manualReportRequest?.status === "queued") {
+    const connections = (state.connections || []).filter((account) => account.enabled && account.dataMode !== "demo");
+    const report = buildMonitoringReport({ ...state, connections }, now);
+    const text = formatMonitoringDaily(report, alerts, settings);
+    return {
+      id: settings.manualReportRequest.id, kind: "manual", index: 0,
+      messages: telegramMessages(text)
+    };
+  }
   const connections = (state.connections || []).filter((account) => account.enabled && account.dataMode !== "demo");
   if (connections.length && dailyReportDue(settings, now)) {
     const report = buildMonitoringReport({ ...state, connections }, now);
@@ -118,6 +127,7 @@ export function acknowledgeTelegramPage(settings, id, index, now = new Date()) {
     patch.lastDailyScheduleDay = job.scheduledFor;
   }
   if (job.kind === "test") patch.testRequest = { ...settings.testRequest, status: "sent", deliveredAt: at };
+  if (job.kind === "manual") patch.manualReportRequest = { ...settings.manualReportRequest, status: "sent", deliveredAt: at };
   if (job.kind === "alerts") patch.deliveredAlertKeys = [...new Set([...settings.deliveredAlertKeys || [], ...job.keys])].slice(-10000);
   return patch;
 }

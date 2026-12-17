@@ -148,6 +148,22 @@ test("рассылка подтверждает каждую часть и не 
   assert.ok(pages.every((text) => text.length < 4096 && text.isWellFormed()));
 });
 
+test("ручной отчёт через bridge ставится в очередь и помечается доставленным", () => {
+  const state = {
+    connections: [account("a")],
+    notifications: {
+      manualReportRequest: { id: "manual-1", status: "queued" },
+      reportSections: ["summary", "kpis"]
+    }
+  };
+  const job = nextTelegramJob(state, { advertising: [], lowStock: [], competitors: [] }, new Date("2026-12-17T10:00:00Z"));
+  assert.equal(job.kind, "manual");
+  assert.equal(job.id, "manual-1");
+  const patch = acknowledgeTelegramPage({ ...state.notifications, deliveryJob: job }, job.id, 0, new Date("2026-12-17T10:01:00Z"));
+  assert.equal(patch.manualReportRequest.status, "sent");
+  assert.equal(patch.deliveryJob, null);
+});
+
 test("журнал сравнивает полные дни и цены конкурентов переживают пропущенный ответ", () => {
   const item = { entityType: "product", entityId: "X", at: "2026-12-16T06:00:00.000Z" };
   const result = analyzeJournalEntry(account("a", {
