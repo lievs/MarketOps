@@ -331,6 +331,7 @@ async function getWbStocks(credentials) {
     if (page.length < 250000) break;
   }
   const stockByNm = new Map();
+  const pipelineByNm = new Map();
   const warehousesByNm = new Map();
   const incomplete = new Set();
   for (const row of rows) {
@@ -342,15 +343,20 @@ async function getWbStocks(credentials) {
       continue;
     }
     stockByNm.set(key, (stockByNm.get(key) || 0) + quantity);
+    const pipeline = pipelineByNm.get(key) || { toClient: 0, fromClient: 0 };
+    pipeline.toClient = total([pipeline.toClient, fact(row.inWayToClient)]);
+    pipeline.fromClient = total([pipeline.fromClient, fact(row.inWayFromClient)]);
+    pipelineByNm.set(key, pipeline);
     const warehouses = warehousesByNm.get(key) || [];
     warehouses.push({ id: String(row.warehouseId || row.warehouseID || row.warehouseName || warehouses.length), name: row.warehouseName || row.regionName || "Склад WB", region: row.regionName || null, stock: quantity });
     warehousesByNm.set(key, warehouses);
   }
   for (const id of incomplete) {
     stockByNm.delete(id);
+    pipelineByNm.delete(id);
     warehousesByNm.delete(id);
   }
-  return { rows, stockByNm, warehousesByNm, records: rows.length };
+  return { rows, stockByNm, pipelineByNm, warehousesByNm, records: rows.length };
 }
 
 async function getWbSales(credentials, bounds) {
@@ -450,7 +456,9 @@ async function getWbFunnel(credentials, days, starts = days) {
         if (stats?.period?.start !== starts[index] || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
         result[date].byProduct[id] = {
           category: item.product.subjectName || "Без категории", orders: fact(stats.orderCount),
-          orderRub: fact(stats.orderSum), carts: fact(stats.cartCount)
+          orderRub: fact(stats.orderSum), carts: fact(stats.cartCount),
+          buyoutPercent: fact(stats.conversions?.buyoutPercent),
+          buyouts: fact(stats.buyoutCount), cancellations: fact(stats.cancelCount)
         };
       }
     }
@@ -465,7 +473,7 @@ async function getWbOverviewOrders(credentials, bounds) {
   const result = await getWbFunnel(credentials, [end, previousEnd], [start, isoDate(bounds.previousStart)]);
   const current = Object.values(result[end].byProduct);
   const previous = Object.values(result[previousEnd].byProduct);
-  return { records: current.length, overviewOrders: {
+  return { records: current.length, productConversion: result[end].byProduct, overviewOrders: {
     start, end, orders: total(current.map((row) => row.orders)),
     ordersRevenue: total(current.map((row) => row.orderRub)),
     previousOrders: total(previous.map((row) => row.orders))
@@ -641,7 +649,7 @@ async function syncWildberries(credentials, connection, existingProducts) {
   const prices = await collect("prices", capabilityStatus, warnings, () => getWbPrices(credentials), true);
   const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () =>
     getWbFunnel(credentials, days), true, connection.capabilityStatus?.dailyFunnel);
-  await collect("overviewOrders", capabilityStatus, warnings, () =>
+  const overview = await collect("overviewOrders", capabilityStatus, warnings, () =>
     getWbOverviewOrders(credentials, bounds), true, connection.capabilityStatus?.overviewOrders);
   const salesDates = Array.from({ length: 30 }, (_, index) => shiftDay(days[0], -index));
   const sold = wbSaleDays(salesData?.sales, salesDates);
@@ -661,6 +669,14 @@ async function syncWildberries(credentials, connection, existingProducts) {
       name: card.title || card.subjectName || previousProduct?.name || sku,
       stock: stockData?.stockByNm?.get(nmId) ?? previousProduct?.stock ?? 0,
       stockObserved: Boolean(stockData?.stockByNm?.has(nmId)),
+      stockToClient: stockData?.pipelineByNm?.get(nmId)?.toClient ?? null,
+      stockFromClient: stockData?.pipelineByNm?.get(nmId)?.fromClient ?? null,
+      stockBuyoutPercent: (() => {
+        const conversion = overview?.productConversion?.[nmId];
+        const percent = conversion?.buyoutPercent;
+        const completed = total([conversion?.buyouts, conversion?.cancellations]);
+        return Number.isFinite(percent) && percent <= 100 && completed > 0 ? percent : null;
+      })(),
       stockSales30d: sold[days[0]] ? recentSales.get(nmId) || 0 : null,
       warehouses: stockData?.warehousesByNm?.get(nmId) || previousProduct?.warehouses || [],
       content: cards ? {
