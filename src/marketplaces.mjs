@@ -265,10 +265,12 @@ async function collect(name, statuses, warnings, task, optional = true, previous
     const records = Array.isArray(result) ? result.length : Number(result?.records || 0);
     statuses[name] = capability("ok", result?.message || "Данные получены", records);
     if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
+    if (result?.overviewOrders) statuses[name].overviewOrders = result.overviewOrders;
     return result;
   } catch (error) {
     const message = error.message || String(error);
     statuses[name] = capability(optional ? "unavailable" : "error", message, 0);
+    if (previousStatus?.overviewOrders) statuses[name].overviewOrders = previousStatus.overviewOrders;
     if (error.status === 429) statuses[name].retryAt = error.retryAt ?? Date.now() + Math.max(error.retryAfterMs ?? 65_000, 1_000);
     warnings.push(`${capabilityLabel(name)}: ${message}`);
     return null;
@@ -426,14 +428,14 @@ function wbSaleDays(rows, days) {
   return byDay;
 }
 
-async function getWbFunnel(credentials, days) {
+async function getWbFunnel(credentials, days, starts = days) {
   const [current, prior] = days;
   const result = Object.fromEntries(days.map((date) => [date, { byProduct: Object.create(null) }]));
   for (let offset = 0; offset < 20000; offset += 1000) {
     if (offset) await new Promise((resolve) => setTimeout(resolve, 21000));
     const body = await requestJson("https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products", {
       method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({
-        selectedPeriod: { start: current, end: current }, pastPeriod: { start: prior, end: prior },
+        selectedPeriod: { start: starts[0], end: current }, pastPeriod: { start: starts[1], end: prior },
         skipDeletedNm: false, limit: 1000, offset
       })
     });
@@ -442,9 +444,10 @@ async function getWbFunnel(credentials, days) {
     for (const item of products) {
       const id = String(item.product?.nmId || "");
       if (!id || Object.hasOwn(result[current].byProduct, id)) throw new Error("Дубли или отсутствующий nmId в воронке WB.");
-      for (const [date, kind] of [[current, "selected"], [prior, "past"]]) {
+      for (const [index, kind] of ["selected", "past"].entries()) {
+        const date = days[index];
         const stats = item.statistic?.[kind];
-        if (stats?.period?.start !== date || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
+        if (stats?.period?.start !== starts[index] || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
         result[date].byProduct[id] = {
           category: item.product.subjectName || "Без категории", orders: fact(stats.orderCount),
           orderRub: fact(stats.orderSum), carts: fact(stats.cartCount)
@@ -454,6 +457,19 @@ async function getWbFunnel(credentials, days) {
     if (products.length < 1000) return result;
   }
   throw new Error("Не удалось выгрузить все страницы воронки WB.");
+}
+
+async function getWbOverviewOrders(credentials, bounds) {
+  const [end, previousEnd] = [isoDate(bounds.end), isoDate(bounds.previousEnd)];
+  const start = isoDate(bounds.currentStart);
+  const result = await getWbFunnel(credentials, [end, previousEnd], [start, isoDate(bounds.previousStart)]);
+  const current = Object.values(result[end].byProduct);
+  const previous = Object.values(result[previousEnd].byProduct);
+  return { records: current.length, overviewOrders: {
+    start, end, orders: total(current.map((row) => row.orders)),
+    ordersRevenue: total(current.map((row) => row.orderRub)),
+    previousOrders: total(previous.map((row) => row.orders))
+  }};
 }
 
 async function getWbPrices(credentials) {
@@ -623,7 +639,10 @@ async function syncWildberries(credentials, connection, existingProducts) {
     true, connection.capabilityStatus?.advertising);
   if (campaignData && !campaignData.overviewComplete) warnings.push(`Реклама: ${campaignData.message}`);
   const prices = await collect("prices", capabilityStatus, warnings, () => getWbPrices(credentials), true);
-  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () => getWbFunnel(credentials, days), true);
+  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () =>
+    getWbFunnel(credentials, days), true, connection.capabilityStatus?.dailyFunnel);
+  await collect("overviewOrders", capabilityStatus, warnings, () =>
+    getWbOverviewOrders(credentials, bounds), true, connection.capabilityStatus?.overviewOrders);
   const salesDates = Array.from({ length: 30 }, (_, index) => shiftDay(days[0], -index));
   const sold = wbSaleDays(salesData?.sales, salesDates);
   const recentSales = new Map();

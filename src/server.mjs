@@ -12,9 +12,9 @@ import { CredentialVault } from "./vault.mjs";
 import { fetchWildberriesFinanceReport, marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
 import { buildIntelligence, enrichAgents, ROLE_PERMISSIONS, userCan } from "./intelligence.mjs";
 import { executeAction, previewExecution, rollbackExecution } from "./executor.mjs";
-import { formatDailyBrief, sendTelegramBrief, sendTelegramText, testTelegram } from "./notifier.mjs";
+import { formatDailyBrief, sendTelegramText, testTelegram } from "./notifier.mjs";
 import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, importMonitoringFacts } from "./monitoring.mjs";
-import { acknowledgeTelegramPage, formatMonitoringDaily, nextTelegramJob } from "./telegram-delivery.mjs";
+import { acknowledgeTelegramPage, dispatchTelegramBridge, formatMonitoringDaily, nextTelegramJob } from "./telegram-delivery.mjs";
 import { calculateOpportunityScenario } from "./market-intelligence.mjs";
 import { importMarketRows } from "./market-importer.mjs";
 import { analyzeAgentWithAI, askMarketplaceAssistant, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
@@ -64,6 +64,7 @@ function dashboardPayload() {
   const intelligence = buildIntelligence(currentState, analysis);
   const monitoring = buildMonitoringReport(currentState);
   const monitoringAlerts = buildMonitoringAlerts(currentState, analysis);
+  const overview = buildOverview(currentState);
   const products = new Map(analysis.products.map((item) => [JSON.stringify([item.accountId, item.sku]), item]));
   const accounts = new Map((currentState.connections || []).map((account) => [account.id, account]));
   const operations = buildOperationsView(currentState, analysis);
@@ -81,9 +82,9 @@ function dashboardPayload() {
   return {
     ...analysis,
     ...intelligence,
-    overview: buildOverview(currentState),
+    overview,
     monitoring, monitoringAlerts,
-    monitoringPreview: formatMonitoringDaily(monitoring, monitoringAlerts, currentState.notifications),
+    monitoringPreview: formatMonitoringDaily(monitoring, monitoringAlerts, currentState.notifications, overview),
     operations,
     decisionMode: "advisory",
     decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
@@ -114,6 +115,9 @@ function dashboardPayload() {
       telegram: {
         connected: Boolean(currentState.notifications?.telegramEnabled),
         bridgeConfigured: Boolean(process.env.TELEGRAM_BRIDGE_SECRET),
+        dispatchConfigured: Boolean(process.env.TELEGRAM_BRIDGE_SECRET && process.env.TELEGRAM_ACTIONS_TOKEN),
+        bridgeLastPollAt,
+        bridgeDispatchError,
         chatHint: currentState.notifications?.telegramChatHint || null
       },
       openai: {
@@ -153,6 +157,10 @@ function competitorMarketplace(url) {
 }
 
 let cycleRunning;
+let bridgeLastPollAt = null;
+let bridgeDispatchError = null;
+let bridgeDispatchAfter = 0;
+let telegramTickRunning = false;
 let deliveryChain = Promise.resolve();
 function withDeliveryLock(task) {
   const operation = deliveryChain.then(task);
@@ -198,6 +206,30 @@ async function deliverDirect() {
       await confirmDelivery(pending.id, pending.index);
     }
   });
+}
+
+async function tickTelegram() {
+  if (telegramTickRunning) return;
+  telegramTickRunning = true;
+  try {
+    if (!process.env.TELEGRAM_BRIDGE_SECRET) return await deliverDirect();
+    const token = process.env.TELEGRAM_ACTIONS_TOKEN;
+    if (!token || Date.now() < bridgeDispatchAfter) return;
+    if (!await withDeliveryLock(nextDelivery)) return;
+    bridgeDispatchAfter = Date.now() + 120_000;
+    try {
+      await dispatchTelegramBridge(token, process.env.TELEGRAM_ACTIONS_REPO, process.env.TELEGRAM_ACTIONS_REF);
+      bridgeDispatchError = null;
+    } catch (error) {
+      bridgeDispatchError = error.message;
+    }
+  } finally {
+    telegramTickRunning = false;
+  }
+}
+
+function wakeTelegram() {
+  tickTelegram().catch((error) => console.error("Telegram delivery failed:", error.message));
 }
 
 const connectionSyncs = new Map();
@@ -280,10 +312,7 @@ async function performSystemCycle(source, forceSync) {
     ...(agentsDue ? { lastAgentCycleAt: completedAt } : {}),
     nextCycleAt: new Date(Date.now() + nextBase * 60000).toISOString()
   });
-  try { await deliverDirect(); }
-  catch (error) {
-    await store.addActivity({ type: "notification", status: "error", title: "Telegram недоступен", detail: error.message, source });
-  }
+  wakeTelegram();
   return { errors };
 }
 
@@ -405,7 +434,10 @@ async function handleApi(request, response, pathname) {
   if (request.method === "POST" && ["/api/telegram/outbox/next", "/api/telegram/outbox/ack"].includes(pathname)) {
     if (!process.env.TELEGRAM_BRIDGE_SECRET) return sendJson(response, 503, { error: "Telegram bridge не настроен." });
     if (!bridgeSecretMatches(request)) return sendJson(response, 401, { error: "Недействительный bridge secret." });
-    if (pathname.endsWith("/next")) return sendJson(response, 200, { page: await withDeliveryLock(nextDelivery) });
+    if (pathname.endsWith("/next")) {
+      bridgeLastPollAt = new Date().toISOString();
+      return sendJson(response, 200, { page: await withDeliveryLock(nextDelivery) });
+    }
     const body = await readJson(request);
     if (typeof body.id !== "string" || !Number.isSafeInteger(body.index) || body.index < 0) {
       return sendJson(response, 400, { error: "Некорректное подтверждение доставки." });
@@ -415,7 +447,7 @@ async function handleApi(request, response, pathname) {
   }
   if (request.method === "GET" && pathname === "/api/telegram/test") {
     if (!requirePermission(response, "manage_settings")) return;
-    return sendJson(response, 200, { test: store.get().notifications.testRequest || null });
+    return sendJson(response, 200, { test: store.get().notifications.testRequest || null, bridgeLastPollAt, bridgeDispatchError });
   }
   if (request.method === "POST" && pathname === "/api/telegram/test") {
     if (!requirePermission(response, "manage_settings")) return;
@@ -427,6 +459,7 @@ async function handleApi(request, response, pathname) {
         await store.updateNotifications({ testRequest: queued });
         return queued;
       });
+      wakeTelegram();
       return sendJson(response, 202, { test });
     }
     const credentials = vault.get("integration-telegram");
@@ -851,6 +884,7 @@ async function handleApi(request, response, pathname) {
     if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых настроек уведомлений." });
     await store.updateNotifications(patch);
     await store.addActivity({ type: "notification", status: "success", title: "Настройки Telegram-отчёта обновлены", detail: `Период: ${store.get().notifications.reportPeriod}; разделов: ${store.get().notifications.reportSections.length}.` });
+    wakeTelegram();
     return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "PATCH" && pathname === "/api/notifications/stock-threshold") {
@@ -993,28 +1027,20 @@ async function handleApi(request, response, pathname) {
     await store.updateNotifications({ telegramEnabled: false, telegramChatHint: null });
     return sendJson(response, 200, dashboardPayload());
   }
-  if (request.method === "POST" && pathname === "/api/reports/daily/send") {
+  if (["GET", "POST"].includes(request.method) && pathname === "/api/reports/daily/send") {
     if (!requirePermission(response, "approve")) return;
-    if (process.env.TELEGRAM_BRIDGE_SECRET) {
-      const queued = await withDeliveryLock(async () => {
-        const previous = store.get().notifications.manualReportRequest;
-        if (previous?.status === "queued") return previous;
-        const request = { id: randomUUID(), status: "queued", requestedAt: new Date().toISOString() };
-        await store.updateNotifications({ manualReportRequest: request });
-        return request;
-      });
-      return sendJson(response, 202, { ...dashboardPayload(), telegramDelivery: "queued", manualReportRequest: queued });
+    if (request.method === "GET") {
+      return sendJson(response, 200, { report: store.get().notifications.manualReportRequest || null, bridgeLastPollAt, bridgeDispatchError });
     }
-    const credentials = vault.get("integration-telegram");
-    if (!credentials) return sendJson(response, 409, { error: "Сначала подключите Telegram." });
-    const brief = dashboardPayload().dailyBrief;
-    try { await sendTelegramBrief(credentials, brief, store.get().notifications); }
-    catch (error) { return sendJson(response, 502, { error: error.message }); }
-    const sentAt = new Date().toISOString();
-    await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
-    await store.addReport({ id: randomUUID(), generatedAt: brief.generatedAt, channel: "telegram", title: brief.title });
-    await store.addActivity({ type: "notification", status: "success", title: "Ежедневный отчёт отправлен", detail: brief.title, source: "manual" });
-    return sendJson(response, 200, dashboardPayload());
+    if (!process.env.TELEGRAM_BRIDGE_SECRET && !(store.get().notifications.telegramEnabled && vault.get("integration-telegram"))) {
+      return sendJson(response, 409, { error: "Сначала подключите Telegram." });
+    }
+    await withDeliveryLock(async () => {
+      if (store.get().notifications.manualReportRequest?.status === "queued") return;
+      await store.updateNotifications({ manualReportRequest: { id: randomUUID(), status: "queued", requestedAt: new Date().toISOString() } });
+    });
+    wakeTelegram();
+    return sendJson(response, 202, { ...dashboardPayload(), telegramDelivery: "queued" });
   }
   if (request.method === "GET" && pathname === "/api/reports/daily.txt") {
     const text = formatDailyBrief(dashboardPayload().dailyBrief, store.get().notifications);
@@ -1349,6 +1375,7 @@ const agentTimer = setInterval(() => {
   runSystemCycle("scheduler", false).catch((error) => console.error("Automation cycle failed:", error.message));
 }, 60 * 1000);
 agentTimer.unref();
+setInterval(wakeTelegram, 60_000).unref();
 
 function shutdown() {
   server.close(() => process.exit(0));

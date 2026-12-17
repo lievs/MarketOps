@@ -80,6 +80,26 @@ test("цена корзины WB использует общий расход и
   assert.equal(totals.basketPrice, 10);
 });
 
+test("сводка WB берёт рубли из воронки и взвешивает долю главной по показам", () => {
+  const connection = cabinet("wb");
+  connection.capabilityStatus.overviewOrders = { state: "ok", overviewOrders: {
+    end: "2026-12-17", orders: 10, ordersRevenue: 1500, previousOrders: 8
+  }};
+  const state = { connections: [connection], products: [
+    { accountId: "wb", current: { orders: 8, ordersRevenue: null } }
+  ], campaigns: [
+    { accountId: "wb", spend: 50, carts: 5, impressions: 10, mainPageImpressions: 4 },
+    { accountId: "wb", spend: 100, carts: 5, impressions: 90, mainPageImpressions: 6 }
+  ] };
+  const { totals } = buildOverview(state);
+  assert.equal(totals.orders, 10);
+  assert.equal(totals.ordersRevenue, 1500);
+  assert.equal(totals.basketPrice, 15);
+  assert.equal(totals.homePageSharePercent, 10);
+  delete state.campaigns[1].mainPageImpressions;
+  assert.equal(buildOverview(state).totals.homePageSharePercent, null);
+});
+
 test("цена корзины сохраняет пропуски и не смешивает рекламные окна", () => {
   const state = {
     connections: [cabinet("wb1"), cabinet("wb2")],

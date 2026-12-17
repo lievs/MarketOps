@@ -36,6 +36,15 @@ function basketMetrics(adSpend, advertisingCarts) {
   };
 }
 
+function homeMetrics(campaigns) {
+  const impressions = completeSum(campaigns.map((campaign) => campaign.impressions));
+  const main = completeSum(campaigns.map((campaign) => campaign.mainPageImpressions ??
+    (Number.isFinite(campaign.homePageSharePercent) && Number.isFinite(campaign.impressions)
+      ? campaign.impressions * campaign.homePageSharePercent / 100 : null)));
+  return { impressions, mainPageImpressions: main,
+    homePageSharePercent: impressions > 0 && main !== null && main <= impressions ? main / impressions * 100 : null };
+}
+
 export function buildOverview(state) {
   const productsByAccount = groupByAccount(state.products);
   const campaignsByAccount = groupByAccount(state.campaigns);
@@ -75,6 +84,13 @@ export function buildOverview(state) {
     const savedOrders = ordersSnapshot
       ? Object.fromEntries(["orders", "ordersRevenue", "revenue", "previousOrders", "previousRevenue"].map((key) => [key, ordersSnapshot[key]]))
       : {};
+    const funnelData = capabilityStatus.overviewOrders?.overviewOrders;
+    const funnel = apiReady && (read("overviewOrders") ||
+      funnelData?.end === lastSyncAt.slice(0, 10)) ? funnelData : null;
+    const funnelOrders = funnel && Number.isFinite(funnel.ordersRevenue) ? {
+      orders: funnel.orders, ordersRevenue: funnel.ordersRevenue, previousOrders: funnel.previousOrders
+    } : {};
+    const home = homeMetrics(marketplace === "wildberries" && advertisingReady ? campaigns : []);
     const metrics = finishMetrics({
       orders: productTotal("current", "orders"),
       ordersRevenue: productTotal("current", "ordersRevenue"),
@@ -83,11 +99,12 @@ export function buildOverview(state) {
       ...basketMetrics(adSpend, advertisingCarts),
       previousOrders: productTotal("previous", "orders"),
       previousRevenue: productTotal("previous", "revenue"),
-      ...savedOrders
+      ...savedOrders, ...funnelOrders, ...home
     }, !ordersSnapshot && !adsSnapshot && (!connection.advertisingScan?.end ||
       connection.advertisingScan.end === capabilityStatus.orders?.updatedAt?.slice(0, 10)));
     const scan = connection.advertisingScan;
-    const verifiedSpend = Object.values(scan?.entries || {}).map((entry) => entry?.spend).filter(Number.isFinite);
+    const verified = Object.values(scan?.entries || {}).filter((entry) => Number.isFinite(entry?.spend));
+    const verifiedSpend = completeSum(verified.map((entry) => entry.spend));
     const basketWindow = mode === "api"
       ? (scan?.start && scan?.end ? `${scan.start}/${scan.end}`
         : (capabilityStatus.advertising?.updatedAt || lastSyncAt)?.slice(0, 10) || null)
@@ -101,7 +118,8 @@ export function buildOverview(state) {
       ordersSnapshotAt: ordersSnapshot?.at || null,
       adsSnapshotAt: adsSnapshot?.at || null,
       advertisingProgress: !advertisingReady && marketplace === "wildberries" && scan
-        ? { message: capabilityStatus.advertising?.message, spend: completeSum(verifiedSpend), start: scan.start, end: scan.end }
+        ? { message: capabilityStatus.advertising?.message, spend: verifiedSpend, start: scan.start, end: scan.end,
+          ...basketMetrics(verifiedSpend, completeSum(verified.map((item) => item.carts))), ...homeMetrics(verified) }
         : null
     };
   });
@@ -120,6 +138,7 @@ export function buildOverview(state) {
   const wbComparable = comparableWindows(wbAccounts, "basketWindow");
   const wbSpend = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.adSpend)) : null;
   const wbCarts = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.advertisingCarts)) : null;
-  return { accounts, totals: finishMetrics({ ...totals, ...basketMetrics(wbSpend, wbCarts) },
+  const home = homeMetrics(wbComparable ? wbAccounts.map((account) => account.metrics) : []);
+  return { accounts, totals: finishMetrics({ ...totals, ...basketMetrics(wbSpend, wbCarts), ...home },
     included.every((account) => account.metrics.drr !== null)), comparable, sameRevenueSource };
 }

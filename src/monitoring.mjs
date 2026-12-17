@@ -185,6 +185,8 @@ export function promotionFacts(rows, campaignIds, days, mainPlacements = []) {
     return [id, {
       spend: knownConversions ? spend : null, revenue: knownConversions ? revenue : null,
       carts: knownConversions ? carts : null, impressions,
+      mainPageImpressions: knownConversions && homeShare !== null && homeShare <= 100
+        ? mainImpressions ?? (impressions === null ? null : impressions * homeShare / 100) : null,
       clicks: fields(direct, (row) => row.clicks), orders: fields(items, (row) => row.orders),
       basketPrice: knownConversions && Number.isFinite(spend) && carts > 0 ? spend / carts : null,
       homePageSharePercent: knownConversions && homeShare !== null && homeShare <= 100 ? homeShare : null,

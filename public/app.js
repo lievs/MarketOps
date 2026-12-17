@@ -143,6 +143,7 @@ function renderNotifications() {
   $("#notification-preview-text").textContent = state.dashboard.monitoringPreview || "";
   renderMonitoringForms();
   renderTelegramTest(notifications.testRequest);
+  renderTelegramReport(notifications.manualReportRequest);
   const alerts = state.dashboard.monitoringAlerts;
   $("#notification-alert-summary").innerHTML = [["Превышения в рекламе", alerts.advertising.length], ["Низкий остаток", alerts.lowStock.length], ["Изменения цен конкурентов", alerts.competitors.length]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
   const alertLabels = { drr: "ДРР", basket: "Цена корзины", "home-share": "Доля главной", "low-stock": "Остаток", "competitor-price": "Конкурент" };
@@ -154,6 +155,34 @@ function renderNotifications() {
 }
 
 let telegramTestTimer;
+let telegramReportTimer;
+
+function deliveryStatus(item, telegram) {
+  if (item?.status === "sent") return `Доставлено ${formatDate(item.deliveredAt)}`;
+  if (item?.status === "queued") return telegram.bridgeDispatchError
+    ? `В очереди. ${telegram.bridgeDispatchError}`
+    : "В очереди. Ожидается подтверждение Telegram.";
+  if (telegram.bridgeLastPollAt) return `Bridge проверял очередь ${formatDate(telegram.bridgeLastPollAt)}`;
+  if (telegram.bridgeConfigured && !telegram.dispatchConfigured) return "Bridge ожидает опроса очереди.";
+  return "";
+}
+
+function renderTelegramReport(report) {
+  clearTimeout(telegramReportTimer);
+  const telegram = state.dashboard.integrations.telegram;
+  const allowed = hasPermission("approve") && (telegram.connected || telegram.bridgeConfigured);
+  $("#telegram-send-report").disabled = !allowed || report?.status === "queued";
+  $("#telegram-report-delivery").textContent = deliveryStatus(report, telegram);
+  if (!allowed || report?.status !== "queued") return;
+  telegramReportTimer = setTimeout(async () => {
+    try {
+      const { report: updated, bridgeLastPollAt, bridgeDispatchError } = await api("/api/reports/daily/send");
+      state.dashboard.notifications.manualReportRequest = updated;
+      Object.assign(state.dashboard.integrations.telegram, { bridgeLastPollAt, bridgeDispatchError });
+      renderTelegramReport(updated);
+    } catch { renderTelegramReport(report); }
+  }, 5000);
+}
 function renderMonitoringForms() {
   const accounts = new Map(state.dashboard.connections.filter((item) => item.enabled).map((item) => [item.id, item.label || item.accountName || item.id]));
   const accountSelect = $("#monitoring-import-account");
@@ -214,17 +243,16 @@ function renderTelegramTest(test) {
   clearTimeout(telegramTestTimer);
   const telegram = state.dashboard.integrations.telegram;
   $("#telegram-test").disabled = !hasPermission("manage_settings") || !(telegram.connected || telegram.bridgeConfigured) || test?.status === "queued";
-  $("#telegram-test-status").textContent = test?.status === "queued"
-    ? "В очереди. Ожидает запуска Telegram bridge."
-    : test?.status === "sent" ? `Доставлено ${formatDate(test.deliveredAt)}` : "";
+  $("#telegram-test-status").textContent = test ? deliveryStatus(test, telegram) : "";
   if (test?.status === "queued" && hasPermission("manage_settings")) {
     telegramTestTimer = setTimeout(async () => {
       try {
         const result = await api("/api/telegram/test");
         state.dashboard.notifications.testRequest = result.test;
+        Object.assign(state.dashboard.integrations.telegram, { bridgeLastPollAt: result.bridgeLastPollAt, bridgeDispatchError: result.bridgeDispatchError });
         renderTelegramTest(result.test);
       } catch { renderTelegramTest(test); }
-    }, 15000);
+    }, 5000);
   }
 }
 
@@ -428,7 +456,9 @@ function renderOverview() {
     account.adsSnapshotAt && `расход по последней полной выгрузке от ${formatDate(account.adsSnapshotAt)}`,
     account.advertisingProgress?.message,
     account.advertisingProgress?.spend != null &&
-      `Подтверждённый расход по части кампаний за ${account.advertisingProgress.start} — ${account.advertisingProgress.end}: ${money.format(account.advertisingProgress.spend)}.`
+      `По загруженным РК за ${account.advertisingProgress.start} — ${account.advertisingProgress.end} расход ${money.format(account.advertisingProgress.spend)}` +
+        (account.advertisingProgress.basketPrice == null ? "" : `, цена корзины ${unitMoney.format(account.advertisingProgress.basketPrice)}`) +
+        (account.advertisingProgress.homePageSharePercent == null ? "." : `, доля главной ${number.format(account.advertisingProgress.homePageSharePercent)}%.`)
   ].filter(Boolean).map((detail) => `${overviewAccountName(account)} · ${detail}`));
   if (sourceDetails.length) $("#overview-source-note").textContent += ` ${sourceDetails.join(" ")}`;
   renderOverviewMetrics(selected?.metrics || totals, selected?.marketplace);
@@ -447,6 +477,7 @@ function renderOverviewMetrics(metrics, marketplace) {
     ["Выручка", metrics.revenue, money, "₽", change(metrics.revenue, metrics.previousRevenue)],
     ["Расход рекламы", metrics.adSpend, money, "◎", ""],
     ["Цена корзины WB", metrics.basketPrice, unitMoney, "₽", '<span class="trend neutral">За рекламное добавление</span>'],
+    ["Доля главной WB", metrics.homePageSharePercent, null, "%", '<span class="trend neutral">От рекламных показов</span>'],
     ["ДРР к выручке", metrics.drr, null, "%", ""]
   ];
   $("#kpi-grid").innerHTML = cards.map(([label, value, formatter, icon, detail]) => {
@@ -964,7 +995,7 @@ function renderConnections() {
     const hasIssue = connection.status === "error" || connection.status === "partial";
     const statusText = connection.status === "error" ? `Ошибка: ${connection.lastError || "проверьте ключ"}` : connection.status === "partial" ? `Частично: ${connection.lastError || "не все данные доступны"}` : connection.enabled ? "Подключено" : "Отключено";
     const modeLabel = connection.dataMode === "api" ? "API" : connection.dataMode === "import" ? "Импорт" : "Демо";
-    const capabilityLabels = { products: "Каталог", content: "Карточки", stocks: "Остатки", prices: "Цены", orders: "Продажи", finance: "Финансы", advertising: "Реклама", reviews: "Отзывы" };
+    const capabilityLabels = { products: "Каталог", content: "Карточки", stocks: "Остатки", prices: "Цены", orders: "Продажи", finance: "Финансы", advertising: "Реклама", reviews: "Отзывы", dailyFunnel: "Дневная воронка WB", overviewOrders: "Заказы WB за 30 дней" };
     const capabilities = Object.entries(connection.capabilityStatus || {}).map(([key, item]) => `<span class="capability ${item.state}" title="${escapeHtml(item.message || "")}"><i></i>${capabilityLabels[key] || escapeHtml(key)}${item.records ? ` · ${number.format(item.records)}` : ""}</span>`).join("");
     const canManage = hasPermission("manage_connections");
     return `<article class="connection-card ${connection.enabled ? "" : "disabled"}"><div class="connection-logo ${isOzon ? "ozon" : ""}">${isOzon ? "OZON" : "WB"}</div><div class="connection-main"><h3>${escapeHtml(connection.label || connection.accountName)}</h3><p>${isOzon ? "Ozon Seller" : "Wildberries Seller"} · источник ${modeLabel}</p><div class="connection-meta"><span class="${hasIssue ? "error" : "ok"}">${escapeHtml(statusText)}</span><span>Синхронизация: ${formatDate(connection.lastSyncAt)}</span></div>${capabilities ? `<div class="capability-list">${capabilities}</div>` : ""}</div><div class="connection-actions"><label class="switch" title="${connection.enabled ? "Отключить кабинет" : "Включить кабинет"}"><input type="checkbox" data-connection-toggle="${encodeURIComponent(connection.id)}" ${connection.enabled ? "checked" : ""} ${canManage ? "" : "disabled"}><span class="switch-track"></span></label><button class="small-button" data-connection-sync="${encodeURIComponent(connection.id)}" ${connection.enabled && canManage ? "" : "disabled"}>Синхронизировать</button><button class="small-button" data-connection-delete="${encodeURIComponent(connection.id)}" ${canManage ? "" : "disabled"}>Удалить</button></div></article>`;
@@ -1562,6 +1593,7 @@ function bindEvents() {
   $("#ads-settings-form").addEventListener("submit", saveAdsSettings);
   $("#notification-report-form").addEventListener("submit", saveNotificationSettings);
   $("#telegram-test").addEventListener("click", sendTelegramTest);
+  $("#telegram-send-report").addEventListener("click", sendDailyReport);
   $("#monitoring-import-form").addEventListener("submit", uploadMonitoringFacts);
   $("#monitoring-stock-product").addEventListener("change", fillMonitoringStockThreshold);
   $("#monitoring-stock-form").addEventListener("submit", saveMonitoringStockThreshold);

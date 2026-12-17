@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { analyzeState } from "../src/analytics.mjs";
 import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, campaignDay, closedDays, importMonitoringFacts, promotionFacts } from "../src/monitoring.mjs";
-import { acknowledgeTelegramPage, dailyReportDue, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
+import { acknowledgeTelegramPage, dailyReportDue, dispatchTelegramBridge, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
 import { compareCompetitor } from "../src/competitor-monitor.mjs";
 import { syncMarketplaceData } from "../src/marketplaces.mjs";
 
@@ -80,7 +80,7 @@ test("WB повторяет пакет РК после 429 и обходит в�
   let throttle = false;
   let ordersCalls = 0;
   const row = (id) => ({ advertId: id, status: 9, nms: [{ nmId: 3, bids_kopecks: { search: 3000 } }] });
-  t.mock.method(globalThis, "fetch", async (value) => {
+  t.mock.method(globalThis, "fetch", async (value, options) => {
     const url = new URL(value);
     if (url.pathname.endsWith("/adverts")) return Response.json(url.searchParams.has("next")
       ? { adverts: [row(51)] }
@@ -94,9 +94,10 @@ test("WB повторяет пакет РК после 429 и обходит в�
         ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
     }
     if (url.pathname.endsWith("/products")) {
-      const stats = (day) => ({ period: { start: day, end: day }, orderCount: 3, orderSum: 150, cartCount: 6 });
+      const { selectedPeriod, pastPeriod } = JSON.parse(options.body);
+      const stats = (period) => ({ period, orderCount: 3, orderSum: 150, cartCount: 6 });
       return Response.json({ data: { products: [{ product: { nmId: 3, subjectName: "Куртки" },
-        statistic: { selected: stats(current), past: stats(previous) } }] } });
+        statistic: { selected: stats(selectedPeriod), past: stats(pastPeriod) } }] } });
     }
     if (url.pathname.includes("/cards/list")) return Response.json({ cards: [{ nmID: 3, vendorCode: "SKU", title: "Куртка" }] });
     if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10 }] });
@@ -120,6 +121,7 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
   assert.equal(first.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
   assert.equal(first.products[0].current.ordersRevenue, 125);
+  assert.equal(first.capabilityStatus.overviewOrders.overviewOrders.ordersRevenue, 150);
 
   throttle = true;
   const throttled = await syncMarketplaceData("wildberries", { token: "fake" }, seller, first.products);
@@ -137,6 +139,18 @@ test("WB повторяет пакет РК после 429 и обходит в�
   const resumed = await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
   assert.deepEqual(batchRequests, [50, 1, 1, 50, 1, 1]);
   assert.equal(resumed.capabilityStatus.advertising.overviewComplete, true);
+});
+
+test("MarketOps запускает bridge через GitHub Actions", async (t) => {
+  const bridge = t.mock.method(globalThis, "fetch", async (url, options) => {
+    assert.equal(url, "https://api.github.com/repos/lievs/MarketOps/actions/workflows/telegram-bridge.yml/dispatches");
+    assert.equal(options.method, "POST");
+    assert.equal(options.headers.Authorization, "Bearer test-token");
+    assert.deepEqual(JSON.parse(options.body), { ref: "master" });
+    return new Response(null, { status: 204 });
+  });
+  await dispatchTelegramBridge("test-token");
+  assert.equal(bridge.mock.callCount(), 1);
 });
 
 test("импорт фактов ограничен кабинетом и завершённой датой, поддерживает убыток и явный ноль", () => {
