@@ -1129,9 +1129,12 @@ function renderSystem() {
 
 async function addCompetitor(event) {
   event.preventDefault();
+  const form = event.currentTarget;
   try {
     state.dashboard = await api("/api/competitors", { method: "POST", body: JSON.stringify({ name: $("#competitor-name").value.trim(), url: $("#competitor-url").value.trim() }) });
-    event.currentTarget.reset(); renderAll(); showToast("Конкурент добавлен");
+    form.reset();
+    renderAll();
+    showToast("Конкурент добавлен");
   } catch (error) { showToast(error.message, "error"); }
 }
 
@@ -1698,9 +1701,12 @@ function bindEvents() {
   $("#check-competitors-page").addEventListener("click", checkCompetitors);
   $("#competitor-page-form").addEventListener("submit", async (event) => {
     event.preventDefault();
+    const form = event.currentTarget;
     try {
       state.dashboard = await api("/api/operations/competitors", { method: "POST", body: JSON.stringify({ name: $("#competitor-page-name").value.trim(), url: $("#competitor-page-url").value.trim(), searchUrl: $("#competitor-page-search-url").value.trim(), price: Number($("#competitor-page-price").value) || null }) });
-      event.currentTarget.reset(); renderAll(); showToast("Конкурент добавлен");
+      form.reset();
+      renderAll();
+      showToast("Конкурент добавлен");
     } catch (error) { showToast(error.message, "error"); }
   });
   $("#download-market-template").addEventListener("click", downloadMarketTemplate);
