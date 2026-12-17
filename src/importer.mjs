@@ -6,6 +6,7 @@ const aliases = {
   price: ["price", "цена"],
   cost: ["cost", "себестоимость"],
   orders: ["orders", "заказы", "заказано"],
+  ordersRevenue: ["ordersrevenue", "orders revenue", "заказы, ₽", "сумма заказов"],
   sales: ["sales", "продажи", "продано"],
   revenue: ["revenue", "выручка", "сумма продаж"],
   returns: ["returns", "возвраты"],
@@ -45,6 +46,11 @@ function optionalNumber(value) {
   return numberValue(value);
 }
 
+function reportedNumber(value) {
+  const normalized = String(value ?? "").trim().replace(/[\s₽]/g, "").replace(",", ".");
+  return normalized !== "" && Number.isFinite(Number(normalized)) ? Number(normalized) : null;
+}
+
 function booleanValue(value) {
   if (value === undefined || value === null || String(value).trim() === "") return undefined;
   return /^(1|true|yes|да|есть)$/i.test(String(value).trim());
@@ -57,6 +63,9 @@ export function importProductRows(rows, existingState, options = {}) {
   const products = rows.map((row, index) => {
     const sku = String(findValue(row, "sku") ?? "").trim();
     if (!sku) throw new Error(`В строке ${index + 2} отсутствует артикул продавца (sku).`);
+    const overviewFacts = Object.fromEntries(["orders", "ordersRevenue", "revenue", "previousRevenue"].map((field) => [
+      field, reportedNumber(findValue(row, field))
+    ]));
     const content = {
       source: "import",
       category: String(findValue(row, "category") ?? "").trim() || undefined,
@@ -71,6 +80,7 @@ export function importProductRows(rows, existingState, options = {}) {
     return {
       marketplace,
       accountId,
+      overviewFacts,
       sku,
       nmId: String(findValue(row, "nmId") ?? "").trim(),
       name: String(findValue(row, "name") ?? sku).trim(),

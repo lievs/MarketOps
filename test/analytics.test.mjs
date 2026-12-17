@@ -4,6 +4,8 @@ import { analyzeState } from "../src/analytics.mjs";
 import { createDemoState } from "../src/demo-data.mjs";
 import { importProductRows } from "../src/importer.mjs";
 import { ensureAgents, buildAgentView } from "../src/agents.mjs";
+import { buildIntelligence } from "../src/intelligence.mjs";
+import { formatDailyBrief } from "../src/notifier.mjs";
 
 test("рассчитывает итоговые показатели демо-кабинета", () => {
   const result = analyzeState(createDemoState());
@@ -41,4 +43,19 @@ test("формирует десять цифровых сотрудников с
   assert.equal(agents.find((agent) => agent.id === "sales-analyst").enabled, true);
   assert.equal(agents.find((agent) => agent.id === "product-analyst").enabled, true);
   assert.match(agents.find((agent) => agent.id === "product-analyst").currentSituation, /Три ведущих товара/);
+});
+
+test("строит ABC, P&L и сигналы для Telegram без подстановки отсутствующей базы", () => {
+  const state = createDemoState();
+  state.notifications = { ...state.notifications, lowStockThreshold: 20, reportSections: ["finance", "stock", "dataQuality"] };
+  const analysis = analyzeState(state);
+  const intelligence = buildIntelligence(state, analysis);
+  assert.equal(intelligence.abcAnalysis.rows.length, state.products.length);
+  assert.ok(intelligence.profitability.totals.revenue > 0);
+  assert.ok(intelligence.dailyBrief.alerts.lowStock.some((item) => item.sku === "WB-1006"));
+  const text = formatDailyBrief(intelligence.dailyBrief, state.notifications);
+  assert.match(text, /P&L/);
+  assert.match(text, /Сток более 60 дней/);
+  assert.match(text, /Без сопоставимой базы|Сопоставимая база/);
+  assert.doesNotMatch(text, /По категориям:/);
 });

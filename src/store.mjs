@@ -5,6 +5,15 @@ import { ensureAgents } from "./agents.mjs";
 import { analyzeState } from "./analytics.mjs";
 import { defaultMarketProfile } from "./market-intelligence.mjs";
 
+function retainDailyFacts(history, incoming, days = 40) {
+  const result = { ...history };
+  for (const [date, values] of Object.entries(incoming || {})) {
+    const verified = Object.fromEntries(Object.entries(values).filter(([, value]) => value != null));
+    if (Object.keys(verified).length) result[date] = { ...result[date], ...verified };
+  }
+  return Object.fromEntries(Object.entries(result).sort(([a], [b]) => b.localeCompare(a)).slice(0, days));
+}
+
 function marketSourceMode(candidates = []) {
   const modes = new Set(candidates.map((candidate) => candidate.sourceMode || "manual"));
   if (!modes.size) return "empty";
@@ -59,6 +68,13 @@ export class JsonStore {
     this.state.recommendationOutcomes ||= [];
     this.state.financePlan ||= { items: [], horizonDays: 90, updatedAt: null };
     this.state.readyToShip ||= [];
+    this.state.stockPlanning = {
+      sourceUrl: "https://docs.google.com/spreadsheets/d/1cjqGfgo-GB7NW7iHRrZdM5brolQzMQxDRQulGPZnspU/edit?gid=477161983#gid=477161983",
+      sourceName: "Google Sheets · расчёт поставки WB РФ",
+      syncedAt: null,
+      rows: [],
+      ...this.state.stockPlanning
+    };
     this.state.economics = {
       commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5,
       ...this.state.economics
@@ -73,6 +89,9 @@ export class JsonStore {
     this.state.notifications = {
       telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null,
       lastUrgentSentAt: null, lastDailySentAt: null,
+      reportPeriod: "source", lowStockThreshold: 10, notifyDrrExceeded: true, notifyLowStock: true,
+      notifyCompetitorPrices: true,
+      reportSections: ["summary", "kpis", "categories", "advertising", "stock", "competitors", "finance", "journal", "recommendations", "dataQuality"],
       ...this.state.notifications
     };
     this.state.users ||= [{ id: "owner", name: "Владелец", role: "owner", active: true }];
@@ -189,6 +208,14 @@ export class JsonStore {
     return structuredClone(this.state.notifications);
   }
 
+  async updateMonitoringFacts(id, importer) {
+    const account = this.state.connections.find((item) => item.id === id);
+    if (!account) return false;
+    account.monitoringDays = retainDailyFacts(account.monitoringDays, importer(account, this.state.products));
+    await this.save();
+    return true;
+  }
+
   async updateAiSettings(patch) {
     this.state.aiSettings = { ...this.state.aiSettings, ...patch };
     this.state.meta.updatedAt = new Date().toISOString();
@@ -248,6 +275,13 @@ export class JsonStore {
     this.state.meta.updatedAt = new Date().toISOString();
     await this.save();
     return structuredClone(this.state.financePlan);
+  }
+
+  async updateStockPlanning(payload) {
+    this.state.stockPlanning = { ...this.state.stockPlanning, ...payload };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.stockPlanning);
   }
 
   async upsertReadyToShip(items) {
@@ -414,7 +448,12 @@ export class JsonStore {
     this.state.executionPolicy = { enabled: false, requireApproval: true, maxPriceChangePercent: 10, maxDailyAdSpend: 5000, allowedOperations: ["create_supply_plan", "create_content_task", "create_diagnostic", "create_work_item", "pause_campaign"] };
     this.state.executions = [];
     this.state.workItems = [];
-    this.state.notifications = { telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null, lastUrgentSentAt: null, lastDailySentAt: null };
+    this.state.notifications = {
+      telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00",
+      lastSentAt: null, lastUrgentSentAt: null, lastDailySentAt: null, reportPeriod: "source",
+      lowStockThreshold: 10, notifyDrrExceeded: true, notifyLowStock: true, notifyCompetitorPrices: true,
+      reportSections: ["summary", "kpis", "categories", "advertising", "stock", "competitors", "finance", "journal", "recommendations", "dataQuality"]
+    };
     this.state.users = [{ id: "owner", name: "Владелец", role: "owner", active: true }, { id: "analyst", name: "Аналитик", role: "analyst", active: true }, { id: "operator", name: "Оператор", role: "operator", active: true }];
     this.state.activeUserId = "owner";
     this.state.savedReports = [];
@@ -503,15 +542,18 @@ export class JsonStore {
     const previousCampaigns = new Map((this.state.campaigns || []).filter((campaign) => campaign.accountId === connectionId).map((campaign) => [String(campaign.id), campaign]));
     const changes = [];
     const record = (entityType, entityId, entityName, field, before, after, source = "marketplace-sync") => {
-      if (before === undefined || before === null || before === "" || String(before) === String(after)) return;
+      if (before == null || after == null || before === "" || String(before) === String(after)) return;
       changes.push({ id: `${Date.now()}-${changes.length}`, at: observedAt, connectionId, entityType, entityId, entityName, field, before, after, source });
     };
     for (const product of data.products || []) {
       const previous = previousProducts.get(String(product.sku));
       if (!previous) continue;
-      record("product", product.sku, product.name, "price", previous.price, product.price);
+      if (previous.priceObserved !== false && product.priceObserved !== false && previous.price > 0) {
+        record("product", product.sku, product.name, "price", previous.price, product.price);
+      }
       record("product", product.sku, product.name, "name", previous.name, product.name);
       record("product", product.sku, product.name, "photosCount", previous.content?.photosCount, product.content?.photosCount);
+      record("product", product.sku, product.name, "photoSignature", previous.content?.photoSignature, product.content?.photoSignature);
       record("product", product.sku, product.name, "descriptionLength", previous.content?.descriptionLength, product.content?.descriptionLength);
     }
     for (const campaign of data.campaigns || []) {
@@ -540,6 +582,14 @@ export class JsonStore {
     const connection = (this.state.connections || []).find((item) => item.id === connectionId);
     if (connection) {
       connection.capabilityStatus = data.capabilityStatus || connection.capabilityStatus || {};
+      if (data.advertisingScan) connection.advertisingScan = data.advertisingScan;
+      if (data.monitoringDays) connection.monitoringDays = retainDailyFacts(connection.monitoringDays, data.monitoringDays);
+      if (Array.isArray(data.campaigns)) {
+        const history = connection.monitoringCampaigns || {};
+        connection.monitoringCampaigns = Object.fromEntries(data.campaigns.map((campaign) => [
+          campaign.id, retainDailyFacts(history[campaign.id], campaign.dayFacts, 12)
+        ]));
+      }
       connection.finance = data.finance ?? connection.finance ?? null;
       connection.communications = data.communications ?? connection.communications ?? null;
       connection.lastSyncAt = observedAt;
@@ -550,7 +600,12 @@ export class JsonStore {
 
   async save() {
     const temporaryPath = `${this.filePath}.tmp`;
-    await writeFile(temporaryPath, JSON.stringify(this.state, null, 2), "utf8");
-    await rename(temporaryPath, this.filePath);
+    const snapshot = JSON.stringify(this.state, null, 2);
+    const write = (this.saveQueue || Promise.resolve()).catch(() => {}).then(async () => {
+      await writeFile(temporaryPath, snapshot, "utf8");
+      await rename(temporaryPath, this.filePath);
+    });
+    this.saveQueue = write;
+    return write;
   }
 }

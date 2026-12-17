@@ -3,6 +3,7 @@ const state = { dashboard: null, view: "overview", actionFilter: "active", produ
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const money = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+const unitMoney = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
@@ -37,8 +38,10 @@ async function loadDashboard(showLoader = true) {
   try {
     state.dashboard = await api("/api/dashboard");
     renderAll();
+    return true;
   } catch (error) {
     showToast(error.message, "error");
+    return false;
   } finally {
     $("#loading").classList.add("hidden");
   }
@@ -48,20 +51,13 @@ function renderAll() {
   const data = state.dashboard;
   $("#account-name").textContent = data.meta?.accountName || "Кабинет";
   $("#updated-at").textContent = formatDate(data.meta?.updatedAt);
-  $("#period-label").textContent = data.meta?.periodLabel || "Текущий период";
   $("#nav-action-count").textContent = data.summary.activeActions;
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
   renderActiveUser();
-  renderHero();
+  renderOverview();
   renderWbMonitoring();
-  renderKpis();
-  renderMarketplaceSummary();
-  renderRevenueChart();
-  renderFocus();
-  renderStock();
   renderStockViews();
-  renderWorkplaces();
   renderAgents();
   renderAssistantChat();
   renderActions();
@@ -84,7 +80,9 @@ function renderAll() {
 
 function renderStockViews() {
   const products = state.dashboard.products || [];
-  const excess = state.dashboard.dailyBrief?.excessStock || [];
+  const accounts = new Map(state.dashboard.connections.map((item) => [item.id, item.label || item.accountName || item.id]));
+  const excess = state.dashboard.dataMode === "demo"
+    ? state.dashboard.dailyBrief?.excessStock || [] : state.dashboard.monitoringAlerts.excess;
   const hasWms = products.some((product) => product.stockSources?.wms !== undefined);
   const hasSelSup = products.some((product) => product.stockSources?.selsup !== undefined);
   const stockSummary = $("#stock-source-summary");
@@ -110,15 +108,133 @@ function renderStockViews() {
   }
   const excessTable = $("#excess-stock-table");
   if (excessTable) {
-    excessTable.innerHTML = excess.map((item) => `<tr><td class="product-cell"><strong>${escapeHtml(item.sku)}</strong><span>${escapeHtml(item.name)}</span></td><td>${escapeHtml(item.category || "Без категории")}</td><td>${escapeHtml(item.account || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td><span class="metric-status warn">${number.format(item.coverageDays)} дней</span></td></tr>`).join("") || `<tr><td colspan="5">Избыточных остатков не найдено.</td></tr>`;
+    excessTable.innerHTML = excess.map((item) => `<tr><td class="product-cell"><strong>${escapeHtml(item.sku)}</strong><span>${escapeHtml(item.name)}</span></td><td>${escapeHtml(item.category || "Без категории")}</td><td>${escapeHtml(accounts.get(item.accountId) || "—")}</td><td>${number.format(item.stock)} шт.</td><td><span class="metric-status warn">${item.coverageDays === null ? "Без продаж за 30 дней" : `${number.format(item.coverageDays)} дней`}</span></td></tr>`).join("") || '<tr><td colspan="5">Нет подтверждённых позиций по доступным остаткам и продажам.</td></tr>';
   }
+  const planning = state.dashboard.stockPlanning || {};
+  const sourceStatus = $("#stock-sheet-status");
+  if (sourceStatus) sourceStatus.textContent = planning.syncedAt ? `обновлено ${formatDate(planning.syncedAt)} · ${planning.rowCount || planning.rows?.length || 0} строк` : "не загружено";
+  const sourceInput = $("#stock-sheet-url");
+  if (sourceInput) sourceInput.value = planning.sourceUrl || "";
+  const planningTable = $("#stock-planning-table");
+  if (planningTable) planningTable.innerHTML = planning.rows?.length ? planning.rows.map((row) => `<tr><td>${escapeHtml(row.account || "—")}</td><td><strong>${escapeHtml(row.sku || "—")}</strong></td><td>${escapeHtml(row.name || "—")}</td><td>${row.calculatedDailySpeed === null ? "—" : number.format(row.calculatedDailySpeed)}</td><td>${row.buyoutRate === null ? "—" : `${number.format(row.buyoutRate)}%`}</td><td>${row.wbStock === null ? "—" : number.format(row.wbStock)}</td><td>${row.inTransit === null ? "—" : number.format(row.inTransit)}</td><td>${row.needToDeliver === null ? "—" : number.format(row.needToDeliver)}</td><td>${row.shipNow === null ? "—" : number.format(row.shipNow)}</td><td>${row.needToProduce === null ? "—" : number.format(row.needToProduce)}</td><td><span class="metric-status ${row.status === "Нет продаж" ? "warn" : ""}">${escapeHtml(row.status || "—")}</span></td><td>ЦФО ${row.cfo ?? "—"}<br>УФО ${row.ufo ?? "—"}<br>СФО ${row.sfo ?? "—"}<br>ДФО ${row.dfo ?? "—"}<br>ПФО ${row.pfo ?? "—"}</td></tr>`).join("") : `<tr><td colspan="12">Таблица Google Sheets ещё не загружена.</td></tr>`;
 }
 
 function renderNotifications() {
   const list = $("#notifications-list");
   if (!list) return;
   const events = (state.dashboard.activity || []).slice(0, 30);
-  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
+  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.detail || event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.at || event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
+  const notifications = state.dashboard.notifications || {};
+  $("#notification-report-period").value = notifications.reportPeriod || "source";
+  $("#notification-low-stock").value = notifications.lowStockThreshold ?? state.dashboard.settings?.minStockUnits ?? 10;
+  $("#notification-report-time").value = notifications.dailyReportTime || "09:00";
+  $("#notification-daily-enabled").checked = Boolean(notifications.dailyReportEnabled);
+  $("#notification-drr-enabled").checked = notifications.notifyDrrExceeded !== false;
+  $("#notification-basket-enabled").checked = notifications.notifyBasketPrice !== false;
+  $("#notification-home-enabled").checked = notifications.notifyHomeShare !== false;
+  $("#notification-stock-enabled").checked = notifications.notifyLowStock !== false;
+  $("#notification-competitor-enabled").checked = notifications.notifyCompetitorPrices !== false;
+  const selectedSections = new Set(notifications.reportSections || []);
+  $$('[data-report-section]').forEach((input) => { input.checked = selectedSections.has(input.dataset.reportSection); });
+  const telegram = state.dashboard.integrations.telegram;
+  $("#notification-report-status").textContent = telegram.connected
+    ? `Telegram ${telegram.chatHint || "подключён"}`
+    : telegram.bridgeConfigured ? "Доступен Telegram bridge" : "Telegram не настроен";
+  $("#notification-preview-text").textContent = state.dashboard.monitoringPreview || "";
+  renderMonitoringForms();
+  renderTelegramTest(notifications.testRequest);
+  const alerts = state.dashboard.monitoringAlerts;
+  $("#notification-alert-summary").innerHTML = [["Превышения в рекламе", alerts.advertising.length], ["Низкий остаток", alerts.lowStock.length], ["Изменения цен конкурентов", alerts.competitors.length]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  const alertLabels = { drr: "ДРР", basket: "Цена корзины", "home-share": "Доля главной", "low-stock": "Остаток", "competitor-price": "Конкурент" };
+  const alertRows = [...alerts.advertising, ...alerts.lowStock, ...alerts.competitors];
+  $("#notification-alerts").innerHTML = alertRows.length ? alertRows.map((item) => {
+    const title = [alertLabels[item.type], item.account, item.name, item.sku === "—" ? "" : item.sku].filter(Boolean).join(" · ");
+    return `<div class="activity-item warning"><i></i><div><strong>${escapeHtml(title)}</strong><p>${escapeHtml(item.detail)}</p></div>${item.at ? `<time>${formatDate(item.at)}</time>` : ""}</div>`;
+  }).join("") : `<div class="empty-state">По полученным данным превышений нет.</div>`;
+}
+
+let telegramTestTimer;
+function renderMonitoringForms() {
+  const accounts = new Map(state.dashboard.connections.filter((item) => item.enabled).map((item) => [item.id, item.label || item.accountName || item.id]));
+  const accountSelect = $("#monitoring-import-account");
+  const accountValue = accountSelect.value;
+  accountSelect.replaceChildren(...[...accounts].map(([id, name]) => new Option(name, id)));
+  if (accounts.has(accountValue)) accountSelect.value = accountValue;
+  const stockSelect = $("#monitoring-stock-product");
+  const stockValue = stockSelect.value;
+  stockSelect.replaceChildren(...state.dashboard.products.filter((item) => accounts.has(item.accountId)).map((item) =>
+    new Option(`${accounts.get(item.accountId)} · ${item.sku} · ${item.name}`, JSON.stringify([item.accountId, item.sku]))));
+  if ([...stockSelect.options].some((option) => option.value === stockValue)) stockSelect.value = stockValue;
+  fillMonitoringStockThreshold();
+  [
+    ["#monitoring-import-form", "#monitoring-import-account", "manage_connections"],
+    ["#monitoring-stock-form", "#monitoring-stock-product", "manage_settings"]
+  ].forEach(([form, select, permission]) => {
+    $(form).querySelectorAll("input, select, button").forEach((item) => {
+      item.disabled = !hasPermission(permission) || !$(select).options.length;
+    });
+  });
+}
+
+function fillMonitoringStockThreshold() {
+  const key = $("#monitoring-stock-product").value;
+  $("#monitoring-stock-quantity").value = state.dashboard.notifications.stockThresholds?.[key] ?? "";
+}
+
+async function saveMonitoringStockThreshold(event) {
+  event.preventDefault();
+  const [accountId, sku] = JSON.parse($("#monitoring-stock-product").value || "[]");
+  const value = $("#monitoring-stock-quantity").value;
+  try {
+    state.dashboard = await api("/api/notifications/stock-threshold", {
+      method: "PATCH", body: JSON.stringify({ accountId, sku, minimum: value === "" ? null : Number(value) })
+    });
+    renderAll();
+    showToast("Порог для артикула сохранён");
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+async function uploadMonitoringFacts(event) {
+  event.preventDefault();
+  const file = $("#monitoring-import-file").files[0];
+  if (!file || file.size > 5 * 1024 * 1024) return showToast("Выберите CSV-файл до 5 МБ", "error");
+  try {
+    const rows = parseCsv(await file.text()).map((row) =>
+      Object.fromEntries(Object.entries(row).map(([key, value]) => [key.trim().toLowerCase(), value])));
+    state.dashboard = await api("/api/monitoring/facts", {
+      method: "POST", body: JSON.stringify({ accountId: $("#monitoring-import-account").value, rows })
+    });
+    $("#monitoring-import-file").value = "";
+    renderAll();
+    showToast(`Загружено строк: ${rows.length}`);
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+function renderTelegramTest(test) {
+  clearTimeout(telegramTestTimer);
+  const telegram = state.dashboard.integrations.telegram;
+  $("#telegram-test").disabled = !hasPermission("manage_settings") || !(telegram.connected || telegram.bridgeConfigured) || test?.status === "queued";
+  $("#telegram-test-status").textContent = test?.status === "queued"
+    ? "В очереди. Ожидает запуска Telegram bridge."
+    : test?.status === "sent" ? `Доставлено ${formatDate(test.deliveredAt)}` : "";
+  if (test?.status === "queued" && hasPermission("manage_settings")) {
+    telegramTestTimer = setTimeout(async () => {
+      try {
+        const result = await api("/api/telegram/test");
+        state.dashboard.notifications.testRequest = result.test;
+        renderTelegramTest(result.test);
+      } catch { renderTelegramTest(test); }
+    }, 15000);
+  }
+}
+
+async function sendTelegramTest() {
+  $("#telegram-test").disabled = true;
+  try {
+    const result = await api("/api/telegram/test", { method: "POST" });
+    state.dashboard.notifications.testRequest = result.test;
+  } catch (error) { showToast(error.message, "error"); }
+  renderTelegramTest(state.dashboard.notifications.testRequest);
 }
 
 function renderWbMonitoring() {
@@ -188,13 +304,28 @@ function renderJournal() {
   const changes = state.dashboard.changeJournal || [];
   const analysisTarget = $("#journal-analysis");
   if (analysisTarget) {
-    const fieldLabels = { price: "Цена", bid: "Ставка", status: "Статус РК", photosCount: "Фото", descriptionLength: "Описание", basketPrice: "Цена корзины" };
+    const fieldLabels = { price: "Цена", bid: "Ставка", status: "Статус РК", photosCount: "Число фото", photoSignature: "Состав фото", descriptionLength: "Описание", basketPrice: "Цена корзины" };
     const counts = changes.reduce((map, item) => { const key = fieldLabels[item.field] || item.field; map[key] = (map[key] || 0) + 1; return map; }, {});
     const tracked = Object.values(counts).reduce((sum, value) => sum + value, 0);
-    analysisTarget.innerHTML = [["Изменений за период", tracked], ["Изменений цен", counts.Цена || 0], ["Изменений ставок", counts.Ставка || 0], ["Изменений карточек", (counts.Фото || 0) + (counts.Описание || 0)], ["Статус результата", tracked ? "ожидает сопоставления метрик" : "нет изменений"]].map(([label, value]) => `<div class="ad-mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
+    analysisTarget.innerHTML = [["Изменений в журнале", tracked], ["Изменений цен", counts.Цена || 0], ["Изменений ставок", counts.Ставка || 0], ["Есть данные до и после", changes.filter((entry) => entry.result).length]].map(([label, value]) => `<div class="ad-mini"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
   }
   const changesTarget = $("#journal-change-list");
-  if (changesTarget) changesTarget.innerHTML = changes.length ? changes.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)}</p></div></div>`).join("") : `<div class="empty-state">Изменений пока нет.</div>`;
+  if (changesTarget) {
+    const labels = { price: "Цена", bid: "Ставка", photosCount: "Число фото", photoSignature: "Сменились фото или их порядок", basketPrice: "Цена корзины", status: "Статус РК" };
+    const connectionNames = new Map(state.dashboard.connections.map((item) => [item.id, item.label || item.accountName || item.id]));
+    changesTarget.innerHTML = changes.length ? changes.map((entry) => {
+      const label = labels[entry.field] || entry.field;
+      const differences = entry.field === "photoSignature" ? "" : `${escapeHtml(entry.before)} → ${escapeHtml(entry.after)} · `;
+      const result = entry.result;
+      const detail = result
+        ? `${result.label}: ${number.format(result.before)} → ${number.format(result.after)}${result.unit} (${result.beforeDay} → ${result.afterDay})`
+        : "Пока нет сопоставимых завершённых дней до и после.";
+      return `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div>
+        <strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(label)}</strong>
+        <p>${escapeHtml(connectionNames.get(entry.connectionId) || entry.connectionId)} · ${differences}${formatDate(entry.at)}</p>
+        <p>${escapeHtml(detail)}</p></div></div>`;
+    }).join("") : '<div class="empty-state">Изменений пока нет.</div>';
+  }
 }
 
 function renderCompetitors() {
@@ -247,11 +378,9 @@ function renderPermissionState() {
   $("#market-profile-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#choose-file").disabled = !canManageConnections;
   $("#reset-demo").disabled = !canManageSettings;
-  ["#automation-form", "#economics-form", "#execution-policy-form", "#telegram-form", "#ai-provider-form"].forEach((selector) => {
+  ["#automation-form", "#economics-form", "#execution-policy-form", "#telegram-form", "#ai-provider-form", "#control-limits-form", "#notification-report-form"].forEach((selector) => {
     $(selector).querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   });
-  const summarySettingsForm = $("#summary-settings-form");
-  if (summarySettingsForm) summarySettingsForm.querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#user-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageUsers; });
 }
 
@@ -260,83 +389,84 @@ function formatDate(value) {
   return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
 
-function renderHero() {
-  const { summary } = state.dashboard;
-  const message = summary.urgentActions
-    ? `По подключённым кабинетам найдено ${summary.urgentActions} срочных отклонений. Проверьте рекомендации и подтвердите решения.`
-    : "По подключённым кабинетам срочных отклонений не найдено. Показатели обновляются по расписанию.";
-  const score = Math.max(0, Math.min(100, 100 - summary.urgentActions * 11 - (summary.activeActions - summary.urgentActions) * 3));
-  const dataMode = state.dashboard.dataMode;
-  const sourceMessage = dataMode === "live" ? "Рабочие данные API" : dataMode === "import" ? "Рабочие данные импорта" : dataMode === "mixed" ? "Смешаны рабочие и демонстрационные источники" : "Сейчас показан демонстрационный кабинет";
-  $("#hero").innerHTML = `
-    <div class="hero-content"><span class="eyebrow">Единый центр WB + Ozon</span><h2>${summary.urgentActions ? "Найдены отклонения" : "Все кабинеты работают стабильно"}</h2><p>${escapeHtml(message)}</p><span class="hero-data-mode ${escapeHtml(dataMode)}">${escapeHtml(sourceMessage)}</span></div>
-    <div class="hero-score"><strong>${score}</strong><span>индекс контроля из 100</span></div>`;
+const overviewModes = { demo: "Демо", api: "API", import: "Импорт" };
+const overviewMarketplace = { wildberries: "WB", ozon: "Ozon" };
+
+function overviewAccountName(account) {
+  const marketplace = overviewMarketplace[account.marketplace];
+  if (!marketplace || account.name.toLowerCase().startsWith(`${marketplace.toLowerCase()} ·`)) return account.name;
+  return `${marketplace} · ${account.name}`;
 }
 
-function renderMarketplaceSummary() {
-  $("#marketplace-grid").innerHTML = state.dashboard.marketplaceSummary.map((item) => {
-    const isOzon = item.marketplace === "ozon";
-    const connections = state.dashboard.connections.filter((connection) => connection.marketplace === item.marketplace && connection.enabled).length;
-    return `<article class="marketplace-card"><div class="marketplace-logo ${isOzon ? "ozon" : ""}">${isOzon ? "OZON" : "WB"}</div><div class="marketplace-info"><h3>${isOzon ? "Ozon" : "Wildberries"}</h3><p>${connections} активных кабинетов · ${item.products} товаров</p></div><div class="marketplace-stats"><div><span>Выручка</span><strong>${money.format(item.revenue)}</strong></div><div><span>Динамика</span><strong>${item.revenueChange > 0 ? "+" : ""}${number.format(item.revenueChange)}%</strong></div><div><span>Продажи</span><strong>${number.format(item.sales)} шт.</strong></div><div><span>ДРР</span><strong>${item.drr === null ? "—" : `${number.format(item.drr)}%`}</strong></div></div></article>`;
-  }).join("");
+function renderOverview() {
+  const { overview, meta } = state.dashboard;
+  const { accounts, totals, comparable, sameRevenueSource } = overview;
+  const selected = accounts.find((account) => account.id === state.overviewAccount);
+  const scope = selected ? [selected] : accounts.filter((account) => account.included);
+  state.overviewAccount = selected?.id || "";
+  const select = $("#overview-account");
+  select.replaceChildren(new Option("Все кабинеты", ""), ...accounts.map((account) =>
+    new Option(overviewAccountName(account) + (account.mode === "demo" ? " (демо)" : ""), account.id)
+  ));
+  select.value = state.overviewAccount;
+  select.disabled = accounts.length === 0;
+  $("#overview-heading").textContent = selected ? overviewAccountName(selected) : "Все кабинеты";
+  const source = [...new Set(scope.map((account) => overviewModes[account.mode] || account.mode))].join(" / ");
+  const period = comparable || selected
+    ? (scope.some((account) => account.mode === "import") ? "Период из файла" : meta?.periodLabel)
+    : "Разные периоды данных";
+  $("#overview-context").textContent = scope.length ? [source, period].filter(Boolean).join(" · ") : "Подключите кабинет, чтобы увидеть показатели.";
+  $("#overview-source-note").textContent = !comparable && !selected
+    ? "У кабинетов разные источники или даты срезов. Выберите кабинет для просмотра его показателей."
+    : !sameRevenueSource && !selected
+      ? "WB и Ozon передают выручку на разной основе. Выручка и ДРР доступны отдельно по кабинету."
+      : "Расход и ДРР отображаются при наличии полной статистики рекламы.";
+  renderOverviewMetrics(selected?.metrics || totals, selected?.marketplace);
+  renderOverviewAccounts(accounts, selected?.id);
 }
 
-function renderKpis() {
-  const s = state.dashboard.summary;
-  const summarySettings = state.dashboard.settings || {};
-  if ($("#summary-target-drr")) $("#summary-target-drr").value = summarySettings.targetDrr ?? 14;
-  if ($("#summary-min-stock")) $("#summary-min-stock").value = summarySettings.minStockUnits ?? 10;
-  if ($("#summary-excess-days")) $("#summary-excess-days").value = summarySettings.excessStockDays ?? 60;
+function renderOverviewMetrics(metrics, marketplace) {
+  const change = (current, previous) => {
+    if (current === null) return "";
+    if (!(previous > 0)) return '<span class="trend neutral">Без сопоставимой базы</span>';
+    return trend((current / previous - 1) * 100);
+  };
   const cards = [
-    ["Выручка", money.format(s.revenue), trend(s.revenueChange), "₽"],
-    ["Продажи", number.format(s.sales), trend(s.salesChange), "#"],
-    ["Остаток", `${number.format(s.stock)} шт.`, `<span class="trend neutral">по всем артикулам</span>`, "□"],
-    ["Расход рекламы", money.format(s.adSpend), `<span class="trend neutral">за текущий период</span>`, "◎"],
-    ["Общий ДРР", s.drr === null ? "—" : `${number.format(s.drr)}%`, `<span class="trend ${s.drr > state.dashboard.settings.targetDrr ? "down" : "up"}">цель ≤ ${state.dashboard.settings.targetDrr}%</span>`, "%"]
+    ["Заказы, шт.", metrics.orders, number, "№", change(metrics.orders, metrics.previousOrders)],
+    ["Заказы, ₽", metrics.ordersRevenue, money, "₽", ""],
+    ["Выручка", metrics.revenue, money, "₽", change(metrics.revenue, metrics.previousRevenue)],
+    ["Расход рекламы", metrics.adSpend, money, "◎", ""],
+    ["Цена корзины WB", metrics.basketPrice, unitMoney, "₽", '<span class="trend neutral">За рекламное добавление</span>'],
+    ["ДРР к выручке", metrics.drr, null, "%", ""]
   ];
-  $("#kpi-grid").innerHTML = cards.map(([label, value, detail, icon]) => `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon">${icon}</span></div><div class="kpi-value">${value}</div>${detail}</article>`).join("");
-}
-
-function renderRevenueChart() {
-  const products = [...state.dashboard.products].sort((a, b) => b.current.revenue - a.current.revenue).slice(0, 6);
-  const maximum = Math.max(...products.map((product) => Number(product.current.revenue) || 0), 1);
-  $("#revenue-chart").innerHTML = products.map((product) => `<div class="bar-row"><div class="bar-label"><strong>${escapeHtml(product.name)}</strong><span>${escapeHtml(product.sku)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, product.current.revenue / maximum * 100)}%"></div></div><div class="bar-value">${money.format(product.current.revenue)}</div></div>`).join("");
-}
-
-function renderFocus() {
-  const actions = state.dashboard.actions.filter((action) => action.status !== "done").slice(0, 4);
-  $("#focus-list").innerHTML = actions.length ? actions.map((action) => `<div class="focus-item"><i class="priority-mark ${action.priority}"></i><div><strong>${escapeHtml(action.title)}</strong><span>${escapeHtml(action.category)} · до ${action.dueDays} дн.</span></div><button class="mini-link" data-open-actions>Открыть</button></div>`).join("") : `<div class="empty-state">Активных задач нет</div>`;
-  $$('[data-open-actions]').forEach((button) => button.addEventListener("click", () => switchView("actions")));
-}
-
-function renderStock() {
-  const products = [...state.dashboard.products].sort((a, b) => (a.metrics.stockDays ?? 9999) - (b.metrics.stockDays ?? 9999)).slice(0, 5);
-  $("#stock-list").innerHTML = products.map((product) => {
-    const days = product.metrics.stockDays;
-    const risk = days !== null && days <= product.metrics.reorderPointDays;
-    const excess = days !== null && days >= state.dashboard.settings.maxStockDays;
-    const width = days === null ? 0 : Math.min(100, days / state.dashboard.settings.maxStockDays * 100);
-    return `<div class="stock-item"><span class="priority-mark ${risk ? "urgent" : excess ? "" : "experiment"}"></span><div><strong>${escapeHtml(product.name)}</strong><span>${number.format(product.stock)} шт. в наличии</span></div><div class="stock-days"><strong>${days === null ? "—" : `${number.format(days)} дн.`}</strong><span>${risk ? "риск дефицита" : excess ? "излишек" : "стабильно"}</span></div><div class="stock-progress"><i class="${risk ? "risk" : excess ? "excess" : ""}" style="width:${width}%"></i></div></div>`;
+  $("#kpi-grid").innerHTML = cards.map(([label, value, formatter, icon, detail]) => {
+    const formatted = value === null ? "—" : formatter ? formatter.format(value) : `${number.format(value)}%`;
+    let empty = "Нет данных";
+    if (label === "Цена корзины WB") {
+      if (marketplace && marketplace !== "wildberries") empty = "Доступно для WB";
+      else if (metrics.advertisingCarts === 0) empty = "Нет рекламных добавлений";
+    }
+    const description = value === null ? `<span class="trend neutral">${empty}</span>` : detail;
+    return `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon" aria-hidden="true">${icon}</span></div>
+      <div class="kpi-value">${formatted}</div>${description}</article>`;
   }).join("");
 }
 
-function renderWorkplaces() {
-  const target = $("#workplaces");
-  if (!target) return;
-  target.innerHTML = "";
-}
-
-async function saveSummarySettings(event) {
-  event.preventDefault();
-  try {
-    state.dashboard = await api("/api/settings/control-limits", { method: "PATCH", body: JSON.stringify({
-      targetDrr: Number($("#summary-target-drr").value),
-      minStockUnits: Number($("#summary-min-stock").value),
-      excessStockDays: Number($("#summary-excess-days").value)
-    }) });
-    renderAll();
-    showToast("Настройки сводки сохранены");
-  } catch (error) { showToast(error.message, "error"); }
+function renderOverviewAccounts(accounts, selectedId) {
+  const moduleStatus = (value) => value === null
+    ? '<span class="overview-status missing">Нет данных</span>'
+    : '<span class="overview-status ready">Получены</span>';
+  $("#overview-accounts-body").innerHTML = accounts.map((account) => {
+    const selected = account.id === selectedId;
+    const source = account.status === "error" ? "Ошибка обновления" : account.status === "partial" ? "Частично" : "";
+    const description = [overviewModes[account.mode], source].filter(Boolean).join(" · ");
+    return `<tr${selected ? ' class="selected"' : ""}>
+      <th scope="row"><button class="overview-account-link" type="button" data-overview-account="${escapeHtml(account.id)}" aria-pressed="${selected}">${escapeHtml(overviewAccountName(account))}</button>
+      ${account.accountName && account.accountName !== account.name ? `<small>${escapeHtml(account.accountName)}</small>` : ""}</th>
+      <td>${escapeHtml(description)}</td><td>${formatDate(account.lastSyncAt)}</td>
+      <td>${moduleStatus(account.metrics.orders)}</td><td>${moduleStatus(account.metrics.adSpend)}</td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="5">Активных кабинетов нет.</td></tr>';
 }
 
 function renderAgents() {
@@ -661,6 +791,12 @@ function renderProducts() {
     const marketplace = product.marketplace === "ozon" ? "Ozon" : "WB";
     return `<tr><td class="product-cell"><strong>${escapeHtml(product.name)} <span class="marketplace-badge ${product.marketplace === "ozon" ? "ozon" : ""}">${marketplace}</span></strong><span>${escapeHtml(product.sku)} · ID ${escapeHtml(product.nmId || product.productId || "—")}</span></td><td>${number.format(product.current.sales)} шт.</td><td>${trendCell(product.metrics.salesChange)}</td><td>${money.format(product.current.revenue)}</td><td>${number.format(product.stock)} шт.</td><td><span class="metric-status ${stockClass}">${stockDays === null ? "нет оценки" : `${number.format(stockDays)} дн.`}</span></td><td><span class="metric-status ${returnClass}">${product.metrics.returnRate === null ? "—" : `${number.format(product.metrics.returnRate)}%`}</span></td></tr>`;
   }).join("") || `<tr><td colspan="7">Товары не найдены.</td></tr>`;
+  const abc = state.dashboard.abcAnalysis || state.dashboard.dailyBrief?.abcAnalysis;
+  if (abc) {
+    $("#abc-method").textContent = abc.method;
+    $("#abc-summary").innerHTML = abc.summary.map((item) => `<div class="ad-mini"><span>Группа ${item.group}</span><strong>${item.products} SKU · ${money.format(item.revenue)}</strong></div>`).join("");
+    $("#abc-table").innerHTML = abc.rows.map((row) => `<tr><td><strong>${row.group || "нет данных"}</strong></td><td>${escapeHtml(row.sku || "—")}</td><td>${escapeHtml(row.name || "—")}</td><td>${money.format(row.revenue)}</td><td>${row.sharePercent === null ? "—" : `${number.format(row.sharePercent)}%`}</td><td>${row.cumulativePercent === null ? "—" : `${number.format(row.cumulativePercent)}%`}</td><td>${money.format(row.profit)}</td></tr>`).join("") || `<tr><td colspan="7">Для ABC-анализа нет выручки.</td></tr>`;
+  }
 }
 
 function trendCell(value) {
@@ -670,27 +806,39 @@ function trendCell(value) {
 }
 
 function renderAds() {
-  const campaigns = state.dashboard.campaigns;
-  const totalRevenue = campaigns.reduce((total, campaign) => total + Number(campaign.revenue || 0), 0);
-  const totalClicks = campaigns.reduce((total, campaign) => total + Number(campaign.clicks || 0), 0);
-  const totalOrders = campaigns.reduce((total, campaign) => total + Number(campaign.orders || 0), 0);
+  const data = state.dashboard;
+  const accounts = new Map(data.connections.filter((item) => item.enabled).map((item) => [item.id, item]));
+  const work = [...accounts.values()].some((item) => item.dataMode !== "demo");
+  const campaigns = data.campaigns.filter((item) => accounts.has(item.accountId) &&
+    (!work || accounts.get(item.accountId).dataMode !== "demo"));
+  const formatPercent = (value) => Number.isFinite(value) ? `${number.format(value)}%` : "н/д";
+  const formatMoney = (value) => Number.isFinite(value) ? money.format(value) : "н/д";
+  const known = (field) => campaigns.filter((item) => Number.isFinite(item[field])).length;
+  const settings = data.settings;
   $("#ad-summary").innerHTML = [
-    ["Атрибутированная выручка", money.format(totalRevenue)],
-    ["Клики", number.format(totalClicks)],
-    ["Рекламные заказы", number.format(totalOrders)],
-    ["Целевой ДРР", `≤ ${state.dashboard.settings.targetDrr}%`]
+    ["Рекламных кампаний", campaigns.length],
+    ["Расход получен", `${known("spend")} / ${campaigns.length}`],
+    ["Цена корзины получена", `${known("basketPrice")} / ${campaigns.length}`],
+    ["Доля главной получена", `${known("homePageSharePercent")} / ${campaigns.length}`]
   ].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
-  const settings = state.dashboard.settings || {};
-  const adsMaxDrr = $("#ads-max-drr");
-  const adsMinCtr = $("#ads-min-ctr");
-  const adsMinStock = $("#ads-min-stock");
-  if (adsMaxDrr) adsMaxDrr.value = settings.targetDrr ?? 14;
-  if (adsMinCtr) adsMinCtr.value = settings.minCtr ?? 2;
-  if (adsMinStock) adsMinStock.value = settings.minStockUnits ?? 10;
+  $("#ads-max-drr").value = settings.targetDrr ?? 14;
+  $("#ads-min-ctr").value = settings.minCtr ?? 2;
+  $("#ads-min-stock").value = settings.minStockUnits ?? 10;
+  const status = { 4: "Готова", 7: "Завершена", 9: "Активна", 11: "Пауза" };
+  const flag = (value, limit, formatted) => `<span class="metric-status${Number.isFinite(value) && value > limit ? " bad" : ""}">${formatted}</span>`;
   $("#ads-table").innerHTML = campaigns.map((campaign) => {
-    const badDrr = campaign.metrics.drr !== null && campaign.metrics.drr > state.dashboard.settings.targetDrr * 1.25;
-    return `<tr><td class="product-cell"><strong>${escapeHtml(campaign.name)} <span class="marketplace-badge ${campaign.marketplace === "ozon" ? "ozon" : ""}">${campaign.marketplace === "ozon" ? "Ozon" : "WB"}</span></strong><span>${escapeHtml(campaign.id)} · ${escapeHtml(campaign.sku)}</span></td><td><span class="campaign-status ${campaign.status === "active" ? "" : "paused"}">${campaign.status === "active" ? "Активна" : "Пауза"}</span></td><td>${money.format(campaign.spend)}</td><td>${campaign.metrics.ctr ?? "—"}%</td><td>${campaign.metrics.conversion ?? "—"}%</td><td>${campaign.metrics.cpo === null ? "—" : money.format(campaign.metrics.cpo)}</td><td><span class="metric-status ${badDrr ? "bad" : ""}">${campaign.metrics.drr ?? "—"}%</span></td><td>${campaign.metrics.roas ?? "—"}</td></tr>`;
-  }).join("");
+    const account = accounts.get(campaign.accountId);
+    const marketplace = campaign.marketplace === "ozon" ? "Ozon" : "WB";
+    const { ctr, conversion, cpo, drr, roas } = campaign.metrics;
+    const label = status[campaign.wbStatus] || (campaign.status === "active" ? "Активна" : "Пауза");
+    const spend = account.status === "error" || account.capabilityStatus?.advertising?.state === "unavailable" ? "срез устарел" : formatMoney(campaign.spend);
+    return `<tr><td class="product-cell"><strong>${escapeHtml(campaign.name)}</strong><span>${marketplace} · ${escapeHtml(account.label || account.accountName)} · № ${escapeHtml(campaign.id)}</span></td>
+      <td>${label}</td><td>${spend}</td><td>${formatPercent(ctr)}</td><td>${formatPercent(conversion)}</td><td>${formatMoney(cpo)}</td>
+      <td>${flag(drr, settings.targetDrr, formatPercent(drr))}</td>
+      <td>${flag(campaign.basketPrice, settings.maxBasketPrice, formatMoney(campaign.basketPrice))}</td>
+      <td>${flag(campaign.homePageSharePercent, settings.maxHomePageSharePercent, formatPercent(campaign.homePageSharePercent))}</td>
+      <td>${roas ?? "н/д"}</td></tr>`;
+  }).join("") || '<tr><td colspan="10">Данных по кампаниям пока нет.</td></tr>';
 }
 
 function renderContentAudit() {
@@ -788,7 +936,7 @@ function renderDailyReport() {
   const categories = (brief.categories || []).map((item) => `<tr><td><strong>${escapeHtml(item.name)}</strong><small>${item.products} SKU · остаток ${number.format(item.stock)} шт.</small></td><td>${number.format(item.orders)}<small>${metricTrend(item.orderChange)}</small><small>${money.format(item.ordersRevenue)} · ${metricTrend(item.ordersRevenueChange)}</small></td><td>${number.format(item.sales)} / ${money.format(item.revenue)}<small>${metricTrend(item.revenueChange)}</small></td><td>${item.drrToOrders === null ? "—" : `${number.format(item.drrToOrders)}%`} / ${item.drrToSales === null ? "—" : `${number.format(item.drrToSales)}%`}</td><td>${item.margin === null ? "—" : `${number.format(item.margin)}%`}<small>${money.format(item.marginRubles)}</small></td></tr>`).join("");
   const excess = (brief.excessStock || []).map((item) => `<li><strong>${escapeHtml(item.category)} · ${escapeHtml(item.name)}</strong><span>${escapeHtml(item.sku)} · ${item.marketplace === "ozon" ? "Ozon" : "WB"} · ${number.format(item.stock)} шт. · ${number.format(item.coverageDays)} дней</span></li>`).join("");
   $("#daily-report").innerHTML = `<div class="report-hero"><span class="eyebrow">${formatDate(brief.generatedAt)}</span><h3>${escapeHtml(brief.title)}</h3><p>${escapeHtml(brief.executiveSummary)}</p><p class="panel-copy">Период сравнения: ${escapeHtml(brief.periodBasis?.current || "текущий период")} против ${escapeHtml(brief.periodBasis?.previous || "предыдущего периода")}. ${escapeHtml(brief.periodBasis?.note || "")}</p></div><div class="report-kpi-grid">${kpis}</div><div class="report-category-block"><h4>Сводка по категориям</h4>${categories ? `<div class="table-scroll"><table><thead><tr><th>Категория</th><th>Заказы, шт./₽</th><th>Продажи, шт./₽</th><th>ДРР: заказы / продажи</th><th>Маржа, %/₽</th></tr></thead><tbody>${categories}</tbody></table></div>` : `<p>Категории не определены источником.</p>`}</div><div class="report-sections"><section><h4>Главное</h4><ul>${brief.highlights.map((item) => `<li>${escapeHtml(item)}</li>`).join("")}</ul></section><section><h4>Рекомендации для согласования</h4>${brief.decisions.length ? `<ol>${brief.decisions.map((item) => `<li><strong>${escapeHtml(item.title)}</strong><span>Контроль: ${escapeHtml(item.metric)} · срок ${item.dueDays} дн.</span></li>`).join("")}</ol>` : `<p>Рекомендаций нет.</p>`}</section><section><h4>Сток более 60 дней</h4>${excess ? `<ul class="excess-report-list">${excess}</ul>` : `<p>Артикулов с покрытием более 60 дней нет.</p>`}</section><section><h4>Качество данных</h4><p>Полнота экономики: ${brief.dataQuality.profitabilityCoverage}%</p><p>Доступных API-модулей: ${brief.dataQuality.apiModulesAvailable}</p><p>Пустые показатели не восстанавливаются догадками.</p></section></div>`;
-  $("#send-daily-report").disabled = !state.dashboard.integrations.telegram.connected || !hasPermission("approve");
+  $("#send-daily-report").disabled = !(state.dashboard.integrations.telegram.connected || state.dashboard.integrations.telegram.bridgeConfigured) || !hasPermission("approve");
 }
 
 function renderConnections() {
@@ -826,6 +974,7 @@ function renderSystem() {
   $("#control-max-drr").value = controlSettings.targetDrr ?? 14;
   $("#control-max-basket").value = controlSettings.maxBasketPrice ?? 600;
   $("#control-max-home-share").value = controlSettings.maxHomePageSharePercent ?? 35;
+  $("#control-wb-main-placements").value = (controlSettings.wbMainPlacements || []).join(", ");
   $("#control-min-stock").value = controlSettings.minStockUnits ?? 10;
   $("#control-excess-days").value = controlSettings.excessStockDays ?? 60;
   const policy = state.dashboard.executionPolicy || {};
@@ -836,8 +985,6 @@ function renderSystem() {
   const notifications = state.dashboard.notifications || {};
   $("#telegram-status").textContent = state.dashboard.integrations.telegram.connected ? `подключён ${state.dashboard.integrations.telegram.chatHint || ""}` : "не подключён";
   $("#telegram-urgent").checked = notifications.notifyUrgent !== false;
-  $("#telegram-daily").checked = Boolean(notifications.dailyReportEnabled);
-  $("#telegram-time").value = notifications.dailyReportTime || "09:00";
   $("#disconnect-telegram").disabled = !state.dashboard.integrations.telegram.connected;
   const openai = state.dashboard.integrations?.openai || {};
   $("#openai-status").textContent = openai.connected ? `${openai.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · ${openai.model}` : "не подключён";
@@ -879,7 +1026,7 @@ async function addCompetitor(event) {
 }
 
 async function checkCompetitors() {
-  try { const result = await api("/api/system/run", { method: "POST", body: "{}" }); state.dashboard = result; renderAll(); showToast(`Проверка завершена: ${result.operations?.competitorAlerts?.length || 0} уведомлений`); }
+  try { const result = await api("/api/competitors/check", { method: "POST" }); state.dashboard = result; renderAll(); showToast(`Проверка завершена: ${result.competitorCheck.changed} изменений`); }
   catch (error) { showToast(error.message, "error"); }
 }
 
@@ -895,6 +1042,7 @@ async function saveControlLimits(event) {
     state.dashboard = await api("/api/settings/control-limits", { method: "PATCH", body: JSON.stringify({
       targetDrr: Number($("#control-max-drr").value), maxBasketPrice: Number($("#control-max-basket").value),
       maxHomePageSharePercent: Number($("#control-max-home-share").value), minStockUnits: Number($("#control-min-stock").value),
+      wbMainPlacements: $("#control-wb-main-placements").value,
       excessStockDays: Number($("#control-excess-days").value)
     }) });
     renderAll(); showToast("Лимиты контролёра сохранены");
@@ -978,7 +1126,14 @@ async function connectTelegram(event) {
   const button = event.submitter;
   if (button) button.disabled = true;
   try {
-    state.dashboard = await api("/api/integrations/telegram", { method: "POST", body: JSON.stringify({ token: $("#telegram-token").value.trim(), chatId: $("#telegram-chat-id").value.trim(), notifyUrgent: $("#telegram-urgent").checked, dailyReportEnabled: $("#telegram-daily").checked, dailyReportTime: $("#telegram-time").value }) });
+    const notifications = state.dashboard.notifications || {};
+    state.dashboard = await api("/api/integrations/telegram", { method: "POST", body: JSON.stringify({
+      token: $("#telegram-token").value.trim(),
+      chatId: $("#telegram-chat-id").value.trim(),
+      notifyUrgent: $("#telegram-urgent").checked,
+      dailyReportEnabled: Boolean(notifications.dailyReportEnabled),
+      dailyReportTime: notifications.dailyReportTime || "09:00"
+    }) });
     $("#telegram-token").value = ""; renderAll(); showToast("Telegram подключён, тестовое сообщение отправлено");
   } catch (error) { showToast(error.message, "error"); }
   finally { if (button) button.disabled = false; }
@@ -1070,6 +1225,39 @@ async function saveAdsSettings(event) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function saveNotificationSettings(event) {
+  event.preventDefault();
+  try {
+    const reportSections = $$('[data-report-section]:checked').map((input) => input.dataset.reportSection);
+    state.dashboard = await api("/api/notifications", { method: "PATCH", body: JSON.stringify({
+      reportPeriod: $("#notification-report-period").value,
+      lowStockThreshold: Number($("#notification-low-stock").value),
+      dailyReportTime: $("#notification-report-time").value,
+      dailyReportEnabled: $("#notification-daily-enabled").checked,
+      notifyDrrExceeded: $("#notification-drr-enabled").checked,
+      notifyBasketPrice: $("#notification-basket-enabled").checked,
+      notifyHomeShare: $("#notification-home-enabled").checked,
+      notifyLowStock: $("#notification-stock-enabled").checked,
+      notifyCompetitorPrices: $("#notification-competitor-enabled").checked,
+      reportSections
+    }) });
+    renderAll();
+    showToast("Настройки уведомлений сохранены");
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+async function syncStockSheet(event) {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button) { button.disabled = true; button.textContent = "Загружаем…"; }
+  try {
+    state.dashboard = await api("/api/stock/google-sheet", { method: "POST", body: JSON.stringify({ url: $("#stock-sheet-url").value.trim() }) });
+    renderAll();
+    showToast(`Таблица остатков обновлена: ${state.dashboard.stockPlanning.rowCount} строк`);
+  } catch (error) { showToast(error.message, "error"); }
+  finally { if (button) { button.disabled = false; button.textContent = "Обновить таблицу"; } }
+}
+
 async function sendAssistantTask(event) {
   event.preventDefault();
   const message = $("#assistant-message").value.trim();
@@ -1155,7 +1343,12 @@ async function rollbackExecutionRequest(executionId) {
 }
 
 async function sendDailyReport() {
-  try { state.dashboard = await api("/api/reports/daily/send", { method: "POST" }); renderAll(); showToast("Отчёт отправлен в Telegram"); }
+  try {
+    const result = await api("/api/reports/daily/send", { method: "POST" });
+    state.dashboard = result;
+    renderAll();
+    showToast(result.telegramDelivery === "queued" ? "Отчёт поставлен в очередь Telegram bridge" : "Отчёт отправлен в Telegram");
+  }
   catch (error) { showToast(error.message, "error"); }
 }
 
@@ -1225,8 +1418,13 @@ async function createConnection(event) {
 function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
-  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "Финансовая сверка", notifications: "Уведомления", system: "Настройки" };
+  $$(".nav-item").forEach((button) => {
+    const active = button.dataset.view === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
+  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "P&L и финансовая сверка", notifications: "Уведомления", journal: "Журнал изменений", system: "Настройки" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1320,21 +1518,44 @@ function bindEvents() {
     if (securityNote) settingsGrid.append(securityNote);
     const telegramPanel = $("#telegram-form")?.closest("article");
     const openAiPanel = $(".ai-settings-panel");
-    if (telegramPanel) settingsGrid.append(telegramPanel);
+    const notificationSettings = $("#notification-settings");
+    if (telegramPanel && notificationSettings) notificationSettings.append(telegramPanel);
     if (openAiPanel) settingsGrid.append(openAiPanel);
   }
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
-  $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#refresh-button").addEventListener("click", async () => {
+    if (await loadDashboard(false)) showToast("Срез обновлён");
+  });
   $("#wb-account-filter").addEventListener("change", (event) => { state.wbAccount = event.target.value; renderWbMonitoring(); });
   $("#wb-category-filter").addEventListener("change", (event) => { state.wbCategory = event.target.value; renderWbMonitoring(); });
-  $("#summary-settings-form").addEventListener("submit", saveSummarySettings);
+  $("#overview-account").addEventListener("change", (event) => {
+    state.overviewAccount = event.target.value;
+    renderOverview();
+  });
+  $("#overview-accounts").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-overview-account]");
+    if (!button) return;
+    state.overviewAccount = button.dataset.overviewAccount;
+    renderOverview();
+    $("#overview-account").focus({ preventScroll: true });
+  });
+  $("#overview-connections").addEventListener("click", () => {
+    switchView("system");
+    $("#connections-list").scrollIntoView({ block: "start" });
+  });
   $("#ads-settings-toggle").addEventListener("click", () => {
     const panel = $("#ads-settings-panel");
     panel.hidden = !panel.hidden;
   });
   $("#ads-settings-form").addEventListener("submit", saveAdsSettings);
+  $("#notification-report-form").addEventListener("submit", saveNotificationSettings);
+  $("#telegram-test").addEventListener("click", sendTelegramTest);
+  $("#monitoring-import-form").addEventListener("submit", uploadMonitoringFacts);
+  $("#monitoring-stock-product").addEventListener("change", fillMonitoringStockThreshold);
+  $("#monitoring-stock-form").addEventListener("submit", saveMonitoringStockThreshold);
+  $("#stock-sheet-form").addEventListener("submit", syncStockSheet);
   $("#run-agents").addEventListener("click", async () => {
     try { state.dashboard = await api("/api/agents/run", { method: "POST" }); renderAll(); showToast("Все активные агенты завершили анализ"); }
     catch (error) { showToast(error.message, "error"); }

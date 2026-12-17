@@ -113,6 +113,57 @@ function buildSupplyPlan(state, analysis) {
   };
 }
 
+function buildAbcAnalysis(analysis, profitability) {
+  const profitByKey = new Map((profitability.products || []).map((item) => [`${item.accountId}:${item.sku}`, item]));
+  const rows = analysis.products.map((product) => ({
+    accountId: product.accountId,
+    marketplace: product.marketplace,
+    sku: product.sku,
+    name: product.name,
+    category: product.content?.category || product.category || "Без категории",
+    revenue: Number(product.current?.revenue || 0),
+    sales: Number(product.current?.sales || 0),
+    stock: Number(product.stock || 0),
+    profit: Number(profitByKey.get(`${product.accountId}:${product.sku}`)?.profit || 0)
+  })).sort((a, b) => b.revenue - a.revenue);
+  const totalRevenue = rows.reduce((total, row) => total + row.revenue, 0);
+  let accumulated = 0;
+  const classified = rows.map((row) => {
+    const sharePercent = totalRevenue ? row.revenue / totalRevenue * 100 : null;
+    accumulated += sharePercent || 0;
+    const group = sharePercent === null ? null : accumulated <= 80 ? "A" : accumulated <= 95 ? "B" : "C";
+    return { ...row, sharePercent: sharePercent === null ? null : round(sharePercent, 1), cumulativePercent: sharePercent === null ? null : round(accumulated, 1), group };
+  });
+  return {
+    method: "Выручка текущего периода; границы A ≤ 80%, B ≤ 95%, C > 95%.",
+    totalRevenue: round(totalRevenue, 0),
+    rows: classified,
+    summary: ["A", "B", "C"].map((group) => ({
+      group,
+      products: classified.filter((row) => row.group === group).length,
+      revenue: round(sum(classified.filter((row) => row.group === group), (row) => row.revenue), 0),
+      profit: round(sum(classified.filter((row) => row.group === group), (row) => row.profit), 0)
+    }))
+  };
+}
+
+function buildNotificationAlerts(state, analysis) {
+  const notifications = state.notifications || {};
+  const drrLimit = Number(state.settings?.targetDrr) || 14;
+  const configuredStockLimit = Number(notifications.lowStockThreshold ?? state.settings?.minStockUnits);
+  const stockLimit = Number.isFinite(configuredStockLimit) ? configuredStockLimit : 10;
+  const drr = notifications.notifyDrrExceeded === false ? [] : analysis.campaigns
+    .filter((campaign) => campaign.metrics?.drr !== null && campaign.metrics.drr > drrLimit)
+    .map((campaign) => ({ type: "drr", sku: campaign.sku, name: campaign.name, accountId: campaign.accountId, value: campaign.metrics.drr, limit: drrLimit, detail: `ДРР ${campaign.metrics.drr}% при лимите ${drrLimit}%` }));
+  const lowStock = notifications.notifyLowStock === false ? [] : analysis.products
+    .filter((product) => Number(product.stock || 0) < stockLimit)
+    .map((product) => ({ type: "low-stock", sku: product.sku, name: product.name, accountId: product.accountId, value: Number(product.stock || 0), limit: stockLimit, detail: `Остаток ${Number(product.stock || 0)} шт. при минимуме ${stockLimit} шт.` }));
+  const competitors = notifications.notifyCompetitorPrices === false ? [] : (state.competitorAlerts || []).slice(0, 20).map((alert) => ({
+    type: "competitor-price", name: alert.name, at: alert.at, detail: (alert.reasons || []).join("; "), current: alert.current, previous: alert.previous
+  }));
+  return { drr, lowStock, competitors, total: drr.length + lowStock.length + competitors.length };
+}
+
 const severityRank = { urgent: 0, soon: 1, opportunity: 2 };
 
 function contentCheck({ id, name, known = true, pass, severity = "soon", weight = 1, evidence, problem, recommendation, impact, verification }) {
@@ -371,6 +422,19 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
       const product = analysis.products.find((item) => item.accountId === row.accountId && item.sku === row.sku);
       return { accountId: row.accountId, marketplace: row.marketplace, sku: row.sku, name: row.name, category: product?.content?.category || product?.category || "Без категории", stock: row.stock, coverageDays: row.coverageDays };
     }).sort((a, b) => a.category.localeCompare(b.category, "ru") || b.coverageDays - a.coverageDays);
+  const abcAnalysis = buildAbcAnalysis(analysis, profitability);
+  const alerts = buildNotificationAlerts(state, analysis);
+  const advertising = analysis.campaigns.slice().sort((a, b) => (b.metrics?.drr || 0) - (a.metrics?.drr || 0)).slice(0, 20).map((campaign) => ({
+    id: campaign.id, name: campaign.name, sku: campaign.sku, marketplace: campaign.marketplace,
+    spend: Number(campaign.spend || 0), drr: campaign.metrics?.drr ?? null, basketPrice: campaign.basketPrice ?? null,
+    status: campaign.status
+  }));
+  const journal = (state.changeJournal || []).slice(0, 20);
+  const reportPeriod = state.notifications?.reportPeriod || "source";
+  const periodLabels = { source: "период источника", today: "сегодня", yesterday: "вчера", "7d": "последние 7 дней", "30d": "последние 30 дней", "90d": "последние 90 дней" };
+  const hasComparableBase = analysis.products.some((product) => product.previous?.sales !== undefined || product.previous?.revenue !== undefined);
+  const hasDailyFacts = Array.isArray(state.dailyFacts) && state.dailyFacts.length > 0;
+  const selectedPeriodLabel = periodLabels[reportPeriod] || periodLabels.source;
   const kpis = [
     { id: "orders-units", label: "Заказы, шт.", value: orders, changePercent: change(orders, previousOrders), source: "fact" },
     { id: "orders-rubles", label: "Заказы, ₽", value: round(estimatedOrderRevenue, 0), changePercent: change(estimatedOrderRevenue, previousEstimatedOrderRevenue), source: "estimated", note: "оценка: заказы × текущая цена" },
@@ -394,10 +458,18 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     generatedAt: new Date().toISOString(),
     title: analysis.summary.urgentActions ? `Нужно принять ${analysis.summary.urgentActions} срочных решений` : "Критичных отклонений не обнаружено",
     executiveSummary: `MarketOps проверил ${(state.connections || []).filter((connection) => connection.enabled).length} активных кабинета, ${analysis.products.length} товаров и ${analysis.campaigns.length} рекламных кампаний.`,
-    highlights, kpis, categories, excessStock,
+    highlights, kpis, categories, excessStock, abcAnalysis, alerts, advertising, journal,
+    pnl: { ...profitability.totals },
     decisions: topActions.map((action) => ({ id: action.id, title: action.title, ownerAgentId: action.ownerAgentId, dueDays: action.dueDays, metric: action.metric })),
     riskEstimate: { missedRevenue: missedRevenueRisk, note: "Сценарная оценка по текущей скорости продаж и цене, не гарантированный убыток." },
-    periodBasis: { current: `${analysis.meta?.periodDays || 30} дней`, previous: `предыдущие ${analysis.meta?.periodDays || 30} дней`, note: "До подключения дневных срезов показатели сравниваются с сопоставимым периодом, а не с календарным вчерашним днём." },
+    periodBasis: {
+      current: reportPeriod === "source" || hasDailyFacts ? selectedPeriodLabel : `период источника (выбран: ${selectedPeriodLabel})`,
+      previous: hasComparableBase ? `предыдущие ${analysis.meta?.periodDays || 30} дней` : "нет периода для сравнения",
+      comparisonAvailable: hasComparableBase,
+      note: !hasDailyFacts && reportPeriod !== "source"
+        ? `Выбран ${selectedPeriodLabel}, но источник не передал дневные факты; показан период источника без пересчёта. Для точного периода нужны дневные данные WB/Ozon.`
+        : hasComparableBase ? "Сопоставимая база взята из предыдущего периода, переданного источником." : "Без сопоставимой базы: источник не передал предыдущий период или дневные срезы. Значение не заменяется оценкой."
+    },
     dataQuality: {
       profitabilityCoverage: profitability.products.length ? Math.round(sum(profitability.products, (product) => product.completeness) / profitability.products.length) : 0,
       apiModulesAvailable: sum(state.connections || [], (connection) => Object.values(connection.capabilityStatus || {}).filter((item) => item.state === "ok").length)
@@ -412,7 +484,7 @@ export function buildIntelligence(state, analysis) {
   const contentAudit = buildContentAudit(state, analysis);
   const marketRadar = buildMarketRadar(state);
   const dailyBrief = buildDailyBrief(state, analysis, profitability, supplyPlan, communications, contentAudit);
-  return { profitability, supplyPlan, communications, contentAudit, marketRadar, dailyBrief };
+  return { profitability, supplyPlan, communications, contentAudit, marketRadar, abcAnalysis: dailyBrief.abcAnalysis, dailyBrief };
 }
 
 export const ROLE_PERMISSIONS = {

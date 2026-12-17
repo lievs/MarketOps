@@ -1,10 +1,10 @@
 # Telegram bridge
 
-Внешний отправитель отчётов MarketOps. Основной VPS отдаёт только защищённый компактный отчёт, а отправка выполняется с машины, у которой есть доступ к `api.telegram.org`. Основной VPS при этом не обращается к Telegram API.
+Внешний отправитель MarketOps. Он забирает сообщения из защищённой очереди и подтверждает каждую часть после ответа Telegram. Для очереди требуется обновлённый MarketOps.
 
 ## Вариант без отдельного сервера
 
-В репозитории есть workflow `.github/workflows/telegram-bridge.yml`. GitHub Actions запускает его каждые 15 минут и вручную через `Actions → Telegram report bridge → Run workflow`. Он забирает отчёт с сайта, отправляет его в Telegram и сохраняет fingerprint в переменной репозитория `TELEGRAM_LAST_FINGERPRINT`, поэтому одинаковые отчёты повторно не отправляются.
+Workflow `.github/workflows/telegram-bridge.yml` опрашивает очередь каждые 15 минут из ветки по умолчанию. Для быстрой проверки новой версии выберите ветку с обновлённым workflow в `Actions → Telegram report bridge → Run workflow` после нажатия «Тестовая отправка в Telegram» в MarketOps.
 
 В GitHub откройте `Settings → Secrets and variables → Actions` и добавьте secrets:
 
@@ -13,7 +13,7 @@
 - `TELEGRAM_BOT_TOKEN` — токен бота от BotFather;
 - `TELEGRAM_CHAT_ID` — ID получателя или группы.
 
-Для workflow нужен доступ `Actions: Read and write` в настройках репозитория, потому что fingerprint хранится как repository variable. После добавления secrets запустите workflow вручную один раз и проверьте результат в Telegram.
+Достаточно разрешения `contents: read`. MarketOps хранит очередь и подтверждения. Используйте один запущенный отправитель на сайт. Если ответ Telegram получен, но подтверждение потерялось, при повторе текущей части возможен дубль.
 
 Переменные окружения:
 
@@ -21,8 +21,7 @@
 - `MARKETOPS_BRIDGE_SECRET` — такой же секрет, как `TELEGRAM_BRIDGE_SECRET` на MarketOps;
 - `TELEGRAM_BOT_TOKEN` — токен бота;
 - `TELEGRAM_CHAT_ID` — ID пользователя или группы;
-- `POLL_INTERVAL_MS` — интервал проверки, по умолчанию 5 минут;
-- `BRIDGE_STATE_FILE` — путь к файлу защиты от повторных сообщений.
+- `POLL_INTERVAL_MS` — интервал проверки, по умолчанию 5 минут.
 
 Запуск:
 
@@ -34,11 +33,11 @@ TELEGRAM_CHAT_ID='chat-id' \
 node telegram-bridge/index.mjs
 ```
 
-Bridge отправляет только новый отчёт: fingerprint хранится локально в `state.json`.
+Флаг `--once` обрабатывает порцию очереди и завершает процесс. Для выбора времени дневной сводки включите «Ежедневный отчёт» в уведомлениях MarketOps и укажите время МСК. Отправка начнётся при первом опросе очереди после указанного времени.
 
 ## Настройка секрета на MarketOps
 
-На сервере с сайтом создайте закрытый env-файл, доступный пользователю `marketops`:
+При первой настройке создайте закрытый файл окружения. Если секрет уже работает, сохраните существующее значение и остальные переменные в файле.
 
 ```bash
 sudo install -o marketops -g marketops -m 600 /dev/null /etc/marketops.env

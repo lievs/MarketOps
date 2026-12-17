@@ -60,9 +60,12 @@ export async function collectCompetitorObservation(tracker) {
 
 export function compareCompetitor(tracker, observation) {
   const previous = tracker.observations?.at(-1) || null;
-  if (!previous) return { changed: false, reasons: [] };
   const reasons = [];
-  if (previous.price !== null && observation.price !== null && previous.price !== observation.price) reasons.push(`цена: ${previous.price} → ${observation.price}`);
+  const previousPrice = tracker.observations?.findLast((item) => Number.isFinite(item.price))?.price ?? tracker.currentPrice ?? tracker.lastPrice;
+  if (Number.isFinite(previousPrice) && Number.isFinite(observation.price) && previousPrice !== observation.price) {
+    reasons.push(`цена: ${previousPrice} → ${observation.price}`);
+  }
+  if (!previous) return { changed: reasons.length > 0, reasons, previous: previousPrice == null ? null : { price: previousPrice } };
   if (previous.rating !== null && observation.rating !== null && previous.rating !== observation.rating) reasons.push(`рейтинг: ${previous.rating} → ${observation.rating}`);
   if (previous.reviews !== null && observation.reviews !== null && previous.reviews !== observation.reviews) reasons.push(`отзывы: ${previous.reviews} → ${observation.reviews}`);
   if (previous.fingerprint && observation.fingerprint && previous.fingerprint !== observation.fingerprint) reasons.push("карточка изменилась");
@@ -70,14 +73,24 @@ export function compareCompetitor(tracker, observation) {
   return { changed: reasons.length > 0, reasons, previous };
 }
 
-export async function refreshCompetitors(state, store) {
+export async function refreshCompetitors(state, store, { force = false } = {}) {
   const alerts = [];
   for (const tracker of (state.competitorTrackers || []).filter((item) => item.enabled !== false && item.autoCollect !== false)) {
+    const interval = Number(tracker.checkIntervalHours);
+    if (!force && interval > 0 && Date.now() - Date.parse(tracker.lastCheckedAt) < interval * 3600000) continue;
     try {
       const observation = await collectCompetitorObservation(tracker);
       const comparison = compareCompetitor(tracker, observation);
       const observations = [...(tracker.observations || []), observation].slice(-180);
-      const patch = { observations, lastCheckedAt: observation.capturedAt, lastPrice: observation.price, lastCard: observation };
+      const previousPrice = tracker.currentPrice ?? tracker.lastPrice ?? null;
+      const patch = { observations, lastCheckedAt: observation.capturedAt, lastCard: observation,
+        status: observation.price === null ? "unavailable" : "ok", lastError: observation.price === null ? "Цена не найдена" : null };
+      if (Number.isFinite(observation.price)) {
+        Object.assign(patch, {
+          lastPrice: observation.price, currentPrice: observation.price, previousPrice,
+          priceChangePercent: previousPrice > 0 ? Math.round((observation.price / previousPrice - 1) * 1000) / 10 : null
+        });
+      }
       await store.updateOperationItem("competitorTrackers", tracker.id, patch);
       if (comparison.changed) {
         const alert = { id: `${tracker.id}:${observation.capturedAt}`, trackerId: tracker.id, name: tracker.name || observation.title || tracker.url, at: observation.capturedAt, reasons: comparison.reasons, previous: comparison.previous, current: observation };
@@ -86,7 +99,7 @@ export async function refreshCompetitors(state, store) {
         alerts.push(alert);
       }
     } catch (error) {
-      await store.updateOperationItem("competitorTrackers", tracker.id, { lastCheckedAt: new Date().toISOString(), lastError: error.message });
+      await store.updateOperationItem("competitorTrackers", tracker.id, { status: "unavailable", lastCheckedAt: new Date().toISOString(), lastError: error.message });
       await store.addActivity({ type: "market", status: "warning", title: `Конкурент недоступен: ${tracker.name || tracker.url}`, detail: error.message, source: "competitor-monitor" });
     }
   }

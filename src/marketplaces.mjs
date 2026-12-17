@@ -1,3 +1,6 @@
+import { createHash } from "node:crypto";
+import { campaignDay, closedDays, fact, promotionFacts, ratio, shiftDay, total } from "./monitoring.mjs";
+
 const timeoutMs = 20000;
 
 function errorDetail(body, status) {
@@ -11,7 +14,11 @@ async function requestJson(url, options = {}) {
   const text = await response.text();
   let body = {};
   try { body = text ? JSON.parse(text) : {}; } catch { body = { message: text.slice(0, 300) }; }
-  if (!response.ok) throw new Error(String(errorDetail(body, response.status)));
+  if (!response.ok) {
+    const error = new Error(String(errorDetail(body, response.status)));
+    error.status = response.status;
+    throw error;
+  }
   return body;
 }
 
@@ -45,6 +52,11 @@ async function getOzonPerformanceToken(credentials) {
 function numericReportValue(value) {
   if (typeof value === "number") return Number.isFinite(value) ? value : 0;
   return Number(String(value ?? "0").replace(/\s/g, "").replace(",", ".").replace(/[^\d.-]/g, "")) || 0;
+}
+
+function hasReportAmount(value) {
+  if (typeof value === "number") return Number.isFinite(value);
+  return typeof value === "string" && /^-?\d+(?:[.,]\d+)?$/.test(value.replace(/[\s₽]/g, ""));
 }
 
 function parseDelimitedReport(text) {
@@ -90,18 +102,27 @@ async function getOzonPerformanceDaily(credentials, bounds) {
   try { body = text ? JSON.parse(text) : {}; } catch { body = text; }
   if (!response.ok) throw new Error(typeof body === "string" ? body.slice(0, 300) : String(errorDetail(body, response.status)));
   const aggregates = new Map();
-  for (const row of reportRows(body)) {
+  const spendByDay = Object.create(null);
+  const rows = reportRows(body);
+  let complete = rows.length > 0;
+  for (const row of rows) {
     const campaignId = String(reportField(row, ["campaignId", "campaign_id", "id", "ID", "Id"], /^ID$/i) || "");
+    const spend = reportField(row, ["spend", "expense", "moneySpent", "Расход, ₽", "Расход"], /расход/i);
+    if (!campaignId || !hasReportAmount(spend)) complete = false;
     if (!campaignId) continue;
     const current = aggregates.get(campaignId) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
     current.impressions += numericReportValue(reportField(row, ["views", "impressions", "shows", "Показы"], /показ/i));
     current.clicks += numericReportValue(reportField(row, ["clicks", "Клики"], /клик/i));
-    current.spend += numericReportValue(reportField(row, ["spend", "expense", "moneySpent", "Расход, ₽", "Расход"], /расход/i));
+    current.spend += numericReportValue(spend);
     current.orders += numericReportValue(reportField(row, ["orders", "ordersCount", "Заказы, шт.", "Заказы, шт"], /заказ.*шт/i));
     current.revenue += numericReportValue(reportField(row, ["revenue", "ordersMoney", "ordersSum", "Заказы, ₽"], /заказ.*₽/i));
+    const date = String(reportField(row, ["date", "day", "Дата"]) || "");
+    if (/^\d{4}-\d{2}-\d{2}$/.test(date) && hasReportAmount(spend)) {
+      spendByDay[date] = { sum: (spendByDay[date]?.sum ?? 0) + numericReportValue(spend) };
+    }
     aggregates.set(campaignId, current);
   }
-  return { aggregates, records: reportRows(body).length };
+  return { aggregates, records: rows.length, complete, spendByDay };
 }
 
 async function getOzonCampaigns(credentials, bounds = null) {
@@ -110,18 +131,23 @@ async function getOzonCampaigns(credentials, bounds = null) {
     method: "GET",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
   });
-  const rows = body.list || body.campaigns || [];
+  const sourceRows = body.list || body.campaigns;
+  const rows = Array.isArray(sourceRows) ? sourceRows : [];
   let stats = { aggregates: new Map(), records: 0 };
   let statisticsWarning = "";
   if (bounds) {
     try { stats = await getOzonPerformanceDaily(credentials, bounds); }
     catch (error) { statisticsWarning = ` Статистика не загружена: ${error.message}`; }
   }
+  const knownIds = new Set(rows.map((row) => String(row.id || row.campaignId || row.campaign_id)));
+  const overviewComplete = Array.isArray(sourceRows) && !statisticsWarning &&
+    (rows.length ? stats.complete === true : stats.records === 0) &&
+    [...stats.aggregates.keys()].every((id) => knownIds.has(id));
   return {
     campaigns: rows.map((row) => {
       const rawState = String(row.state || row.status || "").toUpperCase();
       const campaignId = String(row.id || row.campaignId || row.campaign_id);
-      const metrics = stats.aggregates.get(campaignId) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
+      const metrics = stats.aggregates.get(campaignId) || { spend: null, impressions: null, clicks: null, orders: null, revenue: null };
       return {
         id: campaignId,
         name: row.title || row.name || `Кампания ${row.id || row.campaignId}`,
@@ -134,6 +160,7 @@ async function getOzonCampaigns(credentials, bounds = null) {
       };
     }),
     records: rows.length,
+    overviewComplete, advertisingDays: overviewComplete ? stats.spendByDay : undefined,
     message: `${rows.length} кампаний из Ozon Performance API; ${stats.records} строк дневной статистики за 30 дней.${statisticsWarning}`
   };
 }
@@ -207,6 +234,7 @@ async function collect(name, statuses, warnings, task, optional = true) {
     const result = await task();
     const records = Array.isArray(result) ? result.length : Number(result?.records || 0);
     statuses[name] = capability("ok", result?.message || "Данные получены", records);
+    if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
     return result;
   } catch (error) {
     const message = error.message || String(error);
@@ -271,13 +299,23 @@ async function getWbStocks(credentials) {
   }
   const stockByNm = new Map();
   const warehousesByNm = new Map();
+  const incomplete = new Set();
   for (const row of rows) {
     const key = String(row.nmId || row.nmID || "");
-    const quantity = Number(row.quantity || row.stock || row.quantityFull || 0);
+    if (!key) continue;
+    const quantity = fact(row.quantity ?? row.stock);
+    if (quantity === null) {
+      incomplete.add(key);
+      continue;
+    }
     stockByNm.set(key, (stockByNm.get(key) || 0) + quantity);
     const warehouses = warehousesByNm.get(key) || [];
     warehouses.push({ id: String(row.warehouseId || row.warehouseID || row.warehouseName || warehouses.length), name: row.warehouseName || row.regionName || "Склад WB", region: row.regionName || null, stock: quantity });
     warehousesByNm.set(key, warehouses);
+  }
+  for (const id of incomplete) {
+    stockByNm.delete(id);
+    warehousesByNm.delete(id);
   }
   return { rows, stockByNm, warehousesByNm, records: rows.length };
 }
@@ -304,7 +342,79 @@ async function getWbSales(credentials, bounds) {
     addMetric(target, productKey(row), isReturn ? "returns" : "sales", 1);
     if (!isReturn) addMetric(target, productKey(row), "revenue", Number(row.forPay || row.finishedPrice || row.priceWithDisc || 0));
   }
-  return { current, previous, records: (orders?.length || 0) + (sales?.length || 0) };
+  return { current, previous, sales, records: (orders?.length || 0) + (sales?.length || 0) };
+}
+
+function wbSaleDays(rows, days) {
+  // The statistics feed can truncate large responses. Keep those days unavailable.
+  if (!Array.isArray(rows) || rows.length >= 80000) return {};
+  const byDay = Object.fromEntries(days.map((date) => [date, { byProduct: Object.create(null), missingMeansZero: true }]));
+  const saleIds = new Set();
+  for (const row of rows) {
+    const date = String(row.date || row.saleDate || "").slice(0, 10);
+    const id = String(row.nmId ?? row.nmID ?? "");
+    const saleId = String(row.saleID ?? "");
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date) || !id || !saleId) return {};
+    if (!Object.hasOwn(byDay, date) || saleId.startsWith("R") || row.quantity < 0 || saleIds.has(saleId)) continue;
+    saleIds.add(saleId);
+    const item = byDay[date].byProduct[id] ||= { sales: 0, saleRub: 0 };
+    item.sales += 1;
+    item.saleRub = total([item.saleRub, fact(row.finishedPrice)]);
+  }
+  return byDay;
+}
+
+async function getWbFunnel(credentials, days) {
+  const [current, prior] = days;
+  const result = Object.fromEntries(days.map((date) => [date, { byProduct: Object.create(null) }]));
+  for (let offset = 0; offset < 20000; offset += 1000) {
+    if (offset) await new Promise((resolve) => setTimeout(resolve, 21000));
+    const body = await requestJson("https://seller-analytics-api.wildberries.ru/api/analytics/v3/sales-funnel/products", {
+      method: "POST", headers: wbHeaders(credentials, true), body: JSON.stringify({
+        selectedPeriod: { start: current, end: current }, pastPeriod: { start: prior, end: prior },
+        skipDeletedNm: false, limit: 1000, offset
+      })
+    });
+    const products = body.data?.products;
+    if (!Array.isArray(products) || products.length > 1000) throw new Error("Некорректный ответ воронки WB.");
+    for (const item of products) {
+      const id = String(item.product?.nmId || "");
+      if (!id || Object.hasOwn(result[current].byProduct, id)) throw new Error("Дубли или отсутствующий nmId в воронке WB.");
+      for (const [date, kind] of [[current, "selected"], [prior, "past"]]) {
+        const stats = item.statistic?.[kind];
+        if (stats?.period?.start !== date || stats?.period?.end !== date) throw new Error("Воронка WB вернула другой период.");
+        result[date].byProduct[id] = {
+          category: item.product.subjectName || "Без категории", orders: fact(stats.orderCount),
+          orderRub: fact(stats.orderSum), carts: fact(stats.cartCount)
+        };
+      }
+    }
+    if (products.length < 1000) return result;
+  }
+  throw new Error("Не удалось выгрузить все страницы воронки WB.");
+}
+
+async function getWbPrices(credentials) {
+  const prices = new Map();
+  for (let offset = 0; offset < 20000; offset += 1000) {
+    const body = await requestJson(`https://discounts-prices-api.wildberries.ru/api/v2/list/goods/filter?limit=1000&offset=${offset}`,
+      { headers: wbHeaders(credentials) });
+    const items = body.data?.listGoods;
+    if (!Array.isArray(items)) throw new Error("Некорректный ответ цен WB.");
+    for (const item of items) {
+      const values = new Set((item.sizes || []).map((size) => fact(size.discountedPrice)));
+      if (values.size === 1 && !values.has(null)) prices.set(String(item.nmID), [...values][0]);
+    }
+    if (items.length < 1000) return prices;
+  }
+  throw new Error("Не удалось выгрузить все страницы цен WB.");
+}
+
+function photoSignature(photos) {
+  if (!Array.isArray(photos)) return undefined;
+  const urls = photos.map((photo) => (typeof photo === "string" ? photo : photo.big || photo.c516x688 || photo.url)?.split("?")[0]);
+  if (urls.some((url) => !url)) return undefined;
+  return createHash("sha256").update(JSON.stringify(urls)).digest("hex").slice(0, 16);
 }
 
 export async function fetchWildberriesFinanceReport(credentials, { from, to }) {
@@ -349,55 +459,80 @@ async function getWbReviews(credentials) {
   return { unanswered: rows.length, recent: rows.slice(0, 20), records: rows.length, message: `${rows.length} отзывов ждут ответа` };
 }
 
-async function getWbCampaigns(credentials, bounds) {
-  const rows = [];
+async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlacements) {
+  const catalog = new Map();
+  const cursors = new Set();
   let next = "";
-  for (let page = 0; page < 20; page += 1) {
-    // WB currently validates V3GetAdvertsParams.limit with a maximum of 50.
-    // Keep pagination explicit so a large account is still fully traversed.
+  for (let page = 0; page < 100; page += 1) {
     const params = new URLSearchParams({ statuses: "4,7,9,11", limit: "50" });
     if (next) params.set("next", next);
-    const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v3/adverts?${params}`, { method: "GET", headers: wbHeaders(credentials) });
-    rows.push(...(body.adverts || []));
-    if (!body.next || body.next === next) break;
-    next = body.next;
+    const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v3/adverts?${params}`, { headers: wbHeaders(credentials) });
+    if (!Array.isArray(body.adverts)) throw new Error("Некорректный список рекламных кампаний WB.");
+    for (const row of body.adverts) {
+      const id = String(row.advertId ?? "");
+      if (!id || catalog.has(id)) throw new Error("Дубли или отсутствующий ID в списке РК WB.");
+      catalog.set(id, row);
+    }
+    next = body.next ? String(body.next) : "";
+    if (!next) break;
+    if (cursors.has(next) || page === 99) throw new Error("Не удалось выгрузить все страницы РК WB.");
+    cursors.add(next);
   }
-  const statisticIds = rows.filter((row) => [7, 9, 11].includes(Number(row.status))).slice(0, 50).map((row) => row.advertId);
-  const aggregateByCampaign = new Map();
-  let statisticsWarning = "";
-  if (statisticIds.length) {
-    const params = new URLSearchParams({
-      advertIds: statisticIds.join(","), beginDate: isoDate(bounds.currentStart), endDate: isoDate(bounds.end)
-    });
+  const eligible = [...catalog].filter(([, row]) => [7, 9, 11].includes(Number(row.status))).map(([id]) => id).sort();
+  const scanKey = createHash("sha256").update(JSON.stringify([eligible, mainPlacements])).digest("hex");
+  const prior = previousScan?.key === scanKey ? previousScan : null;
+  const continuing = prior?.cursor > 0;
+  const start = continuing ? prior.start : isoDate(bounds.currentStart);
+  const end = continuing ? prior.end : isoDate(bounds.end);
+  const reportDays = continuing ? prior.days : days;
+  const entries = continuing || prior?.end === end ? { ...prior.entries } : {};
+  let cursor = prior?.cursor || 0;
+  let failure = "";
+  // Each request accepts at most 50 campaign IDs. A throttle pauses the scan until the next cycle.
+  for (; cursor < eligible.length; cursor += 50) {
+    const ids = eligible.slice(cursor, cursor + 50);
+    const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
     try {
-      const statsBody = await requestJson(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, { method: "GET", headers: wbHeaders(credentials) });
-      const statRows = Array.isArray(statsBody?.rows) ? statsBody.rows : Array.isArray(statsBody) ? statsBody : [];
-      for (const item of statRows) {
-        const key = String(item.advertId || item.advert_id || "");
-        if (!key) continue;
-        const current = aggregateByCampaign.get(key) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
-        current.spend += Number(item.sum || item.spend || 0);
-        current.impressions += Number(item.views || item.impressions || 0);
-        current.clicks += Number(item.clicks || 0);
-        current.orders += Number(item.orders || 0);
-        current.revenue += Number(item.sumPrice || item.sum_price || item.orderSum || 0);
-        aggregateByCampaign.set(key, current);
-      }
+      const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, { headers: wbHeaders(credentials) });
+      const rows = Array.isArray(body) ? body : body.rows;
+      if (!Array.isArray(rows)) throw new Error("Некорректный формат рекламы WB.");
+      const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
+      for (const id of ids) entries[id] = parsed[id] || null;
     } catch (error) {
-      statisticsWarning = ` Статистика не загружена: ${error.message}`;
+      failure = error.status === 429 ? "Лимит WB, проверка продолжится в следующем цикле." : error.message;
+      if (error.status === 400) {
+        for (const id of ids) entries[id] = null;
+        continue;
+      }
+      break;
     }
   }
+  const verified = eligible.filter((id) => Number.isFinite(entries[id]?.spend)).length;
+  const complete = !failure && verified === eligible.length;
+  const campaigns = [...catalog].map(([id, row]) => {
+    const bids = (row.nms || []).flatMap((item) => {
+      const values = Object.entries(item.bids_kopecks || {}).filter(([, value]) => fact(value) !== null).sort(([a], [b]) => a.localeCompare(b));
+      return values.length ? [[String(item.nmId), Object.fromEntries(values)]] : [];
+    }).sort(([a], [b]) => a.localeCompare(b));
+    const observed = entries[id];
+    return {
+      id, name: row.settings?.name || row.name || `Кампания ${id}`,
+      status: Number(row.status) === 9 ? "active" : "paused", wbStatus: Number(row.status),
+      ...(observed || { spend: null, revenue: null, basketPrice: null, homePageSharePercent: null }),
+      bid: bids.length ? JSON.stringify(bids) : undefined,
+      bidUnit: bids.length ? "коп." : undefined,
+      diagnostics: observed ? "Получены" : "Нет статистики",
+      paymentType: row.settings?.paymentType || null,
+      sku: row.nms?.length === 1 ? String(row.nms[0].nmId) : row.nms?.length ? `${row.nms.length} товаров` : "—"
+    };
+  });
+  const observedCampaigns = eligible.map((id) => entries[id]);
+  const advertisingDays = complete
+    ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
   return {
-    campaigns: rows.map((row) => {
-      const metrics = aggregateByCampaign.get(String(row.advertId)) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
-      return {
-        id: String(row.advertId), name: row.settings?.name || row.name || `Кампания ${row.advertId}`,
-        status: Number(row.status) === 9 ? "active" : "paused", ...metrics,
-        paymentType: row.settings?.paymentType || null,
-        sku: row.nms?.length === 1 ? String(row.nms[0].nmId) : row.nms?.length ? `${row.nms.length} товаров` : "—"
-      };
-    }),
-    records: rows.length, message: `${rows.length} кампаний; статистика за 30 дней для ${statisticIds.length} кампаний.${statisticsWarning}`
+    campaigns, advertisingDays, scan: { key: scanKey, cursor: cursor >= eligible.length ? 0 : cursor, entries, start, end, days: reportDays },
+    overviewComplete: complete, records: campaigns.length,
+    message: `РК: ${campaigns.length}; расходы подтверждены для ${verified} из ${eligible.length}. ${failure}`.trim()
   };
 }
 
@@ -405,6 +540,7 @@ async function syncWildberries(credentials, connection, existingProducts) {
   const warnings = [];
   const capabilityStatus = {};
   const bounds = periodBounds();
+  const days = closedDays(bounds.end);
   const existing = existingProducts.filter((product) => product.accountId === connection.id);
   const cards = await collect("products", capabilityStatus, warnings, () => getWbCards(credentials), true);
   capabilityStatus.content = cards
@@ -413,7 +549,17 @@ async function syncWildberries(credentials, connection, existingProducts) {
   const stockData = await collect("stocks", capabilityStatus, warnings, () => getWbStocks(credentials), true);
   const salesData = await collect("orders", capabilityStatus, warnings, () => getWbSales(credentials, bounds), true);
   const reviews = await collect("reviews", capabilityStatus, warnings, () => getWbReviews(credentials), true);
-  const campaignData = await collect("advertising", capabilityStatus, warnings, () => getWbCampaigns(credentials, bounds), true);
+  const campaignData = await collect("advertising", capabilityStatus, warnings, () =>
+    getWbCampaigns(credentials, bounds, connection.advertisingScan, days, connection.mainPlacements || []), true);
+  if (campaignData && !campaignData.overviewComplete) warnings.push(`Реклама: ${campaignData.message}`);
+  const prices = await collect("prices", capabilityStatus, warnings, () => getWbPrices(credentials), true);
+  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () => getWbFunnel(credentials, days), true);
+  const salesDates = Array.from({ length: 30 }, (_, index) => shiftDay(days[0], -index));
+  const sold = wbSaleDays(salesData?.sales, salesDates);
+  const recentSales = new Map();
+  for (const salesDay of Object.values(sold)) for (const [id, item] of Object.entries(salesDay.byProduct)) {
+    recentSales.set(id, (recentSales.get(id) || 0) + item.sales);
+  }
   capabilityStatus.finance = capability("unavailable", "Продажи и выручка загружаются из статистики; детальная сверка удержаний WB пока выполняется через импорт отчёта.");
 
   const sourceCards = cards || existing.map((product) => ({ vendorCode: product.sku, nmID: product.nmId, title: product.name }));
@@ -425,23 +571,33 @@ async function syncWildberries(credentials, connection, existingProducts) {
       marketplace: "wildberries", accountId: connection.id, sku, nmId,
       name: card.title || card.subjectName || previousProduct?.name || sku,
       stock: stockData?.stockByNm?.get(nmId) ?? previousProduct?.stock ?? 0,
+      stockObserved: Boolean(stockData?.stockByNm?.has(nmId)),
+      stockSales30d: sold[days[0]] ? recentSales.get(nmId) || 0 : null,
       warehouses: stockData?.warehousesByNm?.get(nmId) || previousProduct?.warehouses || [],
       content: cards ? {
         source: "api", category: card.subjectName || undefined, brand: card.brand || undefined,
         photosCount: Array.isArray(card.mediaFiles) ? card.mediaFiles.filter((item) => !/video/i.test(String(item?.type || item))).length : Array.isArray(card.photos) ? card.photos.length : undefined,
+        photoSignature: photoSignature(card.photos),
         hasVideo: Array.isArray(card.mediaFiles) ? card.mediaFiles.some((item) => /video/i.test(String(item?.type || item))) : undefined,
         descriptionLength: typeof card.description === "string" ? card.description.length : undefined,
         characteristicsCount: Array.isArray(card.characteristics) ? card.characteristics.length : undefined,
         mainImageScore: undefined, seoKeywords: undefined
       } : previousProduct?.content,
       leadTimeDays: previousProduct?.leadTimeDays || 14, safetyStockDays: previousProduct?.safetyStockDays || 7,
-      price: previousProduct?.price || 0, cost: previousProduct?.cost || 0,
+      price: prices?.get(nmId) ?? previousProduct?.price ?? 0,
+      priceObserved: prices?.has(nmId) === true, cost: previousProduct?.cost || 0,
       current: salesData ? metricFor(salesData.current, sku, nmId) : previousProduct?.current || emptyMetrics(),
       previous: salesData ? metricFor(salesData.previous, sku, nmId) : previousProduct?.previous || emptyMetrics()
     };
   });
-  const campaigns = (campaignData?.campaigns || []).map((campaign) => ({ ...campaign, marketplace: "wildberries", accountId: connection.id }));
-  return { products, campaigns, warnings, capabilityStatus, communications: reviews || null, finance: null, syncedAt: new Date().toISOString() };
+  const campaigns = campaignData?.campaigns.map((campaign) => ({ ...campaign, marketplace: "wildberries", accountId: connection.id }));
+  const monitoringDays = Object.fromEntries([...new Set([...days, ...Object.keys(campaignData?.advertisingDays || {})])].map((day) => [day, {
+    orders: funnel?.[day], sales: sold[day], advertising: campaignData?.advertisingDays[day]
+  }]));
+  return {
+    products, campaigns, warnings, capabilityStatus, monitoringDays, advertisingScan: campaignData?.scan,
+    communications: reviews || null, finance: null, syncedAt: new Date().toISOString()
+  };
 }
 
 async function getOzonProducts(headers) {
@@ -520,7 +676,31 @@ async function getOzonAnalytics(headers, bounds) {
     aggregate.sales += metricNumber(values[3]) || metricNumber(values[0]);
     target.set(sku, aggregate);
   }
-  return { current, previous, records: rows.length };
+  return { current, previous, records: rows.length, overviewComplete: rows.length < 1000 };
+}
+
+async function getOzonDailyOrders(headers, days) {
+  const [current, prior] = days;
+  const result = Object.fromEntries(days.map((day) => [day, { byProduct: Object.create(null), missingMeansZero: true, zeroFields: ["orders", "orderRub"] }]));
+  for (let offset = 0; offset < 30000; offset += 1000) {
+    const body = await requestJson("https://api-seller.ozon.ru/v1/analytics/data", {
+      method: "POST", headers, body: JSON.stringify({
+        date_from: prior, date_to: current, metrics: ["ordered_units", "revenue"], dimensions: ["sku", "day"],
+        filters: [], sort: [{ key: "ordered_units", order: "DESC" }], limit: 1000, offset
+      })
+    });
+    const rows = body.result?.data || body.data;
+    if (!Array.isArray(rows) || rows.length > 1000) throw new Error("Некорректная дневная аналитика Ozon.");
+    for (const row of rows) {
+      const [product, date] = row.dimensions || [];
+      const key = String(product?.id || "");
+      const day = result[date?.id];
+      if (!day || !key || Object.hasOwn(day.byProduct, key)) throw new Error("Повторяющиеся или неполные строки аналитики Ozon.");
+      day.byProduct[key] = { orders: fact(row.metrics?.[0]), orderRub: fact(row.metrics?.[1]), carts: null };
+    }
+    if (rows.length < 1000) return result;
+  }
+  throw new Error("Не удалось выгрузить все страницы дневной аналитики Ozon.");
 }
 
 async function getOzonFinance(headers) {
@@ -555,9 +735,13 @@ async function getOzonReviews(headers) {
 }
 
 function ozonStockTotal(item) {
-  const entries = item.stocks || item.stock || [];
-  if (Array.isArray(entries)) return entries.reduce((total, row) => total + Math.max(0, Number(row.present || row.available || 0) - Number(row.reserved || 0)), 0);
-  return Number(item.present || item.available || item.stock || 0);
+  const entries = item.stocks ?? item.stock;
+  if (Array.isArray(entries)) return total(entries.map((row) => {
+    const present = fact(row.present);
+    const reserved = fact(row.reserved);
+    return fact(row.available) ?? (present !== null && reserved !== null ? Math.max(0, present - reserved) : null);
+  }));
+  return fact(item.available ?? item.stock);
 }
 
 async function syncOzon(credentials, connection, existingProducts) {
@@ -565,12 +749,14 @@ async function syncOzon(credentials, connection, existingProducts) {
   const warnings = [];
   const capabilityStatus = {};
   const bounds = periodBounds();
+  const days = closedDays(bounds.end);
   const existing = existingProducts.filter((product) => product.accountId === connection.id);
   const items = await collect("products", capabilityStatus, warnings, () => getOzonProducts(headers), false);
   const attributes = await collect("content", capabilityStatus, warnings, () => getOzonAttributes(headers), true);
   const stocks = await collect("stocks", capabilityStatus, warnings, () => getOzonStocks(headers), true);
   const prices = await collect("prices", capabilityStatus, warnings, () => getOzonPrices(headers), true);
   const analytics = await collect("orders", capabilityStatus, warnings, () => getOzonAnalytics(headers, bounds), true);
+  const dailyOrders = await collect("dailyOrders", capabilityStatus, warnings, () => getOzonDailyOrders(headers, days), true);
   const finance = await collect("finance", capabilityStatus, warnings, () => getOzonFinance(headers), true);
   const reviews = await collect("reviews", capabilityStatus, warnings, () => getOzonReviews(headers), true);
   const campaignData = hasOzonPerformanceCredentials(credentials)
@@ -587,6 +773,7 @@ async function syncOzon(credentials, connection, existingProducts) {
     const productId = String(item.product_id || item.productId || "");
     const previousProduct = preserveProduct(existingProducts, connection.id, sku, productId);
     const stockItem = stockByKey.get(sku) || stockByKey.get(productId);
+    const stock = stockItem ? ozonStockTotal(stockItem) : null;
     const priceItem = priceByKey.get(sku) || priceByKey.get(productId);
     const contentItem = attributesByKey.get(sku) || attributesByKey.get(productId);
     const priceObject = priceItem?.price || priceItem || {};
@@ -597,26 +784,32 @@ async function syncOzon(credentials, connection, existingProducts) {
     })) : previousProduct?.warehouses || [];
     return {
       marketplace: "ozon", accountId: connection.id, sku, productId,
+      analyticsSku: String(contentItem?.sources?.[0]?.sku || stockItem?.stocks?.[0]?.sku || previousProduct?.analyticsSku || "") || undefined,
       name: contentItem?.name || item.name || previousProduct?.name || sku,
-      stock: stockItem ? ozonStockTotal(stockItem) : previousProduct?.stock || 0,
+      stock: stock ?? previousProduct?.stock ?? 0,
+      stockObserved: stock !== null,
       warehouses: warehouseRows,
       content: contentItem ? {
         source: "api", category: contentItem.description_category_id ? `Категория ${contentItem.description_category_id}` : undefined,
         brand: Array.isArray(contentItem.attributes) ? String(contentItem.attributes.find((attribute) => /бренд|brand/i.test(String(attribute.name || attribute.attribute_name || "")))?.values?.[0]?.value || "") || undefined : undefined,
         photosCount: Array.isArray(contentItem.images) ? contentItem.images.length : undefined,
+        photoSignature: photoSignature(contentItem.images),
         hasVideo: Array.isArray(contentItem.video_urls) ? contentItem.video_urls.length > 0 : undefined,
         descriptionLength: typeof contentItem.description === "string" ? contentItem.description.length : undefined,
         characteristicsCount: Array.isArray(contentItem.attributes) ? contentItem.attributes.length : undefined,
         mainImageScore: undefined, seoKeywords: undefined
       } : previousProduct?.content,
       leadTimeDays: previousProduct?.leadTimeDays || 14, safetyStockDays: previousProduct?.safetyStockDays || 7,
-      price: Number(rawPrice) || previousProduct?.price || 0, cost: previousProduct?.cost || 0,
+      price: Number(rawPrice) || previousProduct?.price || 0, priceObserved: fact(rawPrice) > 0, cost: previousProduct?.cost || 0,
       current: analytics ? metricFor(analytics.current, sku, productId) : previousProduct?.current || emptyMetrics(),
       previous: analytics ? metricFor(analytics.previous, sku, productId) : previousProduct?.previous || emptyMetrics()
     };
   });
-  const campaigns = (campaignData?.campaigns || []).map((campaign) => ({ ...campaign, marketplace: "ozon", accountId: connection.id, sku: "—" }));
-  return { products, campaigns, warnings, capabilityStatus, finance: finance || null, communications: reviews || null, syncedAt: new Date().toISOString() };
+  const campaigns = campaignData?.campaigns.map((campaign) => ({ ...campaign, marketplace: "ozon", accountId: connection.id, sku: "—" }));
+  const monitoringDays = Object.fromEntries(days.map((day) => [day, {
+    orders: dailyOrders?.[day], advertising: campaignData?.advertisingDays?.[day]
+  }]));
+  return { products, campaigns, warnings, capabilityStatus, monitoringDays, finance: finance || null, communications: reviews || null, syncedAt: new Date().toISOString() };
 }
 
 export async function syncMarketplaceData(marketplace, credentials, connection, existingProducts = []) {

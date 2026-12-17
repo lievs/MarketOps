@@ -5,7 +5,8 @@ const round = (value, digits = 1) => {
 
 const sum = (items, selector) => items.reduce((total, item) => total + (Number(selector(item)) || 0), 0);
 
-const ratio = (numerator, denominator, multiplier = 1) => denominator ? (numerator / denominator) * multiplier : null;
+const ratio = (numerator, denominator, multiplier = 1) =>
+  numerator != null && denominator > 0 && Number.isFinite(Number(numerator)) ? (numerator / denominator) * multiplier : null;
 
 const changePercent = (current, previous) => previous ? ((current / previous) - 1) * 100 : null;
 
@@ -36,14 +37,15 @@ export function analyzeState(state) {
   const campaigns = Array.isArray(state.campaigns) ? state.campaigns : [];
   const periodDays = Math.max(1, Number(state.meta?.periodDays) || 30);
   const settings = {
-    targetDrr: Number(state.settings?.targetDrr) || 14,
+    targetDrr: Number(state.settings?.targetDrr ?? 14),
     minCtr: Number(state.settings?.minCtr) || 2,
     maxReturnRate: Number(state.settings?.maxReturnRate) || 16,
     maxStockDays: Number(state.settings?.maxStockDays) || 90,
     salesDropThreshold: Number(state.settings?.salesDropThreshold) || 15,
-    maxBasketPrice: Number(state.settings?.maxBasketPrice) || 600,
-    maxHomePageSharePercent: Number(state.settings?.maxHomePageSharePercent) || 35,
-    minStockUnits: Number(state.settings?.minStockUnits) || 10,
+    maxBasketPrice: Number(state.settings?.maxBasketPrice ?? 600),
+    maxHomePageSharePercent: Number(state.settings?.maxHomePageSharePercent ?? 35),
+    wbMainPlacements: Array.isArray(state.settings?.wbMainPlacements) ? state.settings.wbMainPlacements : [],
+    minStockUnits: Number(state.settings?.minStockUnits ?? 10),
     excessStockDays: Number(state.settings?.excessStockDays) || 60
   };
 
