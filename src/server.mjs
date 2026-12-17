@@ -87,7 +87,7 @@ function dashboardPayload() {
     operations,
     decisionMode: "advisory",
     decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
-    connections: (currentState.connections || []).map(({ monitoringDays, monitoringCampaigns, advertisingScan, ...item }) => item),
+    connections: (currentState.connections || []).map(({ monitoringDays, monitoringCampaigns, advertisingScan, overviewSnapshots, ...item }) => item),
     agents,
     automation: currentState.automation,
     activity: (currentState.activity || []).slice(0, 50),
@@ -200,7 +200,17 @@ async function deliverDirect() {
   });
 }
 
-async function syncConnection(connection, source = "manual") {
+const connectionSyncs = new Map();
+
+function syncConnection(connection, source = "manual") {
+  if (!connectionSyncs.has(connection.id)) {
+    const pending = performConnectionSync(connection, source).finally(() => connectionSyncs.delete(connection.id));
+    connectionSyncs.set(connection.id, pending);
+  }
+  return connectionSyncs.get(connection.id);
+}
+
+async function performConnectionSync(connection, source) {
   const startedAt = Date.now();
   if (!connection.enabled) throw new Error("Подключение отключено.");
   if (connection.dataMode === "demo" || connection.dataMode === "import") {

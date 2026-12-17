@@ -423,6 +423,14 @@ function renderOverview() {
     : !sameRevenueSource && !selected
       ? "WB и Ozon передают выручку на разной основе. Выручка и ДРР доступны отдельно по кабинету."
       : "Расход и ДРР отображаются при наличии полной статистики рекламы.";
+  const sourceDetails = scope.flatMap((account) => [
+    account.ordersSnapshotAt && `заказы и выручка по последней успешной выгрузке от ${formatDate(account.ordersSnapshotAt)}`,
+    account.adsSnapshotAt && `расход по последней полной выгрузке от ${formatDate(account.adsSnapshotAt)}`,
+    account.advertisingProgress?.message,
+    account.advertisingProgress?.spend != null &&
+      `Подтверждённый расход по части кампаний за ${account.advertisingProgress.start} — ${account.advertisingProgress.end}: ${money.format(account.advertisingProgress.spend)}.`
+  ].filter(Boolean).map((detail) => `${overviewAccountName(account)} · ${detail}`));
+  if (sourceDetails.length) $("#overview-source-note").textContent += ` ${sourceDetails.join(" ")}`;
   renderOverviewMetrics(selected?.metrics || totals, selected?.marketplace);
   renderOverviewAccounts(accounts, selected?.id);
 }

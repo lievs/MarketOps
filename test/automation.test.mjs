@@ -5,6 +5,40 @@ import path from "node:path";
 import os from "node:os";
 import { JsonStore } from "../src/store.mjs";
 import { analyzeState } from "../src/analytics.mjs";
+import { buildOverview } from "../src/overview.mjs";
+
+test("сводка сохраняет последний подтверждённый срез WB после частичного сбоя и перезапуска", async () => {
+  const directory = await mkdtemp(path.join(os.tmpdir(), "marketops-wb-snapshot-"));
+  try {
+    const file = path.join(directory, "state.json");
+    const store = new JsonStore(file);
+    await store.init();
+    const state = store.get();
+    const date = "2026-12-17T12:00:00Z";
+    state.connections = [{ id: "wb", marketplace: "wildberries", dataMode: "api", enabled: true, lastSyncAt: date,
+      capabilityStatus: { products: { state: "ok" }, orders: { state: "ok", updatedAt: date },
+        advertising: { state: "ok", overviewComplete: true, updatedAt: date } } }];
+    state.products = [{ sku: "SKU", accountId: "wb", current: { orders: 5, ordersRevenue: 500, revenue: 300 } }];
+    state.campaigns = [{ id: "1", accountId: "wb", spend: 30, carts: 3 }];
+    await store.replace(state);
+    await store.replaceConnectionData("wb", {
+      products: [], campaigns: [{ id: "1", accountId: "wb", spend: null }],
+      capabilityStatus: { products: { state: "ok" }, orders: { state: "unavailable" },
+        advertising: { state: "ok", overviewComplete: false } }
+    });
+    const restarted = new JsonStore(file);
+    await restarted.init();
+    const { accounts, totals } = buildOverview(restarted.get());
+    assert.equal(accounts[0].ordersSnapshotAt, date);
+    assert.equal(accounts[0].adsSnapshotAt, date);
+    assert.equal(totals.orders, 5);
+    assert.equal(totals.ordersRevenue, 500);
+    assert.equal(totals.adSpend, 30);
+    assert.equal(totals.drr, null);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
+});
 
 test("агент только формирует рекомендации и ничего не согласовывает сам", async () => {
   const directory = await mkdtemp(path.join(os.tmpdir(), "marketops-store-test-"));

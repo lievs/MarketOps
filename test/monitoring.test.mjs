@@ -77,6 +77,8 @@ test("реклама разделяет прямые расходы и атри�
 test("WB повторяет пакет РК после 429 и обходит все страницы", async (t) => {
   const [current, previous] = closedDays();
   const batchRequests = [];
+  let throttle = false;
+  let ordersCalls = 0;
   const row = (id) => ({ advertId: id, status: 9, nms: [{ nmId: 3, bids_kopecks: { search: 3000 } }] });
   t.mock.method(globalThis, "fetch", async (value) => {
     const url = new URL(value);
@@ -86,6 +88,7 @@ test("WB повторяет пакет РК после 429 и обходит в�
     if (url.pathname.endsWith("/fullstats")) {
       const ids = url.searchParams.get("advertIds").split(",");
       batchRequests.push(ids.length);
+      if (throttle && ids.length === 1) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
       if (batchRequests.length === 2) return new Response(JSON.stringify({ message: "too many requests" }), { status: 429, headers: { "retry-after": "0" } });
       return Response.json({ rows: ids.flatMap((advertId) => [current, previous].map((date) =>
         ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
@@ -98,7 +101,11 @@ test("WB повторяет пакет РК после 429 и обходит в�
     if (url.pathname.includes("/cards/list")) return Response.json({ cards: [{ nmID: 3, vendorCode: "SKU", title: "Куртка" }] });
     if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10 }] });
     if (url.pathname.endsWith("/sales")) return Response.json([{ nmId: 3, date: current, saleID: "S1", finishedPrice: 70 }]);
-    if (url.pathname.endsWith("/orders")) return Response.json([]);
+    if (url.pathname.endsWith("/orders")) {
+      ordersCalls += 1;
+      if (throttle) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
+      return Response.json([{ nmId: 3, supplierArticle: "SKU", date: current, priceWithDisc: 125 }]);
+    }
     if (url.pathname.endsWith("/goods/filter")) return Response.json({ data: { listGoods: [{ nmID: 3, sizes: [{ discountedPrice: 100 }] }] } });
     if (url.pathname.endsWith("/feedbacks")) return Response.json({ data: { feedbacks: [] } });
     assert.fail(`Unexpected endpoint: ${url.pathname}`);
@@ -112,6 +119,24 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(first.monitoringDays[current].advertising.sum, 510);
   assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
   assert.equal(first.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
+  assert.equal(first.products[0].current.ordersRevenue, 125);
+
+  throttle = true;
+  const throttled = await syncMarketplaceData("wildberries", { token: "fake" }, seller, first.products);
+  assert.equal(throttled.advertisingScan.cursor, 50);
+  assert.equal(throttled.campaigns.filter((item) => Number.isFinite(item.spend)).length, 50);
+  assert.ok(throttled.advertisingScan.retryAt > Date.now() + 3_500_000);
+  assert.ok(throttled.capabilityStatus.orders.retryAt > Date.now() + 3_500_000);
+  assert.equal(throttled.products[0].current.ordersRevenue, 125);
+  const delayed = { ...seller, advertisingScan: throttled.advertisingScan, capabilityStatus: throttled.capabilityStatus };
+  await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
+  assert.equal(ordersCalls, 2);
+  assert.deepEqual(batchRequests, [50, 1, 1, 50, 1]);
+  throttle = false;
+  delayed.advertisingScan.retryAt = Date.now() - 1;
+  const resumed = await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
+  assert.deepEqual(batchRequests, [50, 1, 1, 50, 1, 1]);
+  assert.equal(resumed.capabilityStatus.advertising.overviewComplete, true);
 });
 
 test("импорт фактов ограничен кабинетом и завершённой датой, поддерживает убыток и явный ноль", () => {
