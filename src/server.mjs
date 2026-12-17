@@ -18,6 +18,7 @@ import { analyzeAgentWithAI, askMarketplaceAssistant, DEFAULT_AI_MODEL, discover
 import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
 import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
 import { refreshCompetitors } from "./competitor-monitor.mjs";
+import { fetchStockSheet } from "./stock-sheet.mjs";
 import XLSX from "xlsx";
 import { compareReconciliationMonths, parseReconciliationArchive } from "./reconciliation.mjs";
 
@@ -88,6 +89,13 @@ function dashboardPayload() {
     changeJournal: (currentState.changeJournal || []).slice(0, 100),
     competitorTrackers: (currentState.competitorTrackers || []).slice(0, 200),
     workItems: (currentState.workItems || []).slice(0, 100),
+    stockPlanning: {
+      sourceUrl: currentState.stockPlanning?.sourceUrl || null,
+      sourceName: currentState.stockPlanning?.sourceName || null,
+      syncedAt: currentState.stockPlanning?.syncedAt || null,
+      rows: (currentState.stockPlanning?.rows || []).slice(0, 5000),
+      rowCount: currentState.stockPlanning?.rowCount || currentState.stockPlanning?.rows?.length || 0
+    },
     notifications: currentState.notifications,
     integrations: {
       telegram: { connected: Boolean(currentState.notifications?.telegramEnabled), chatHint: currentState.notifications?.telegramChatHint || null },
@@ -265,7 +273,7 @@ async function runSystemCycle(source = "manual", forceSync = true) {
   let dailySent = false;
   if (telegram && notificationState.notifications?.telegramEnabled && dailyReportDue(notificationState.notifications)) {
     try {
-      await sendTelegramBrief(telegram, brief);
+      await sendTelegramBrief(telegram, brief, notificationState.notifications);
       const sentAt = new Date().toISOString();
       await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
       await store.addReport({ id: randomUUID(), generatedAt: brief.generatedAt, channel: "telegram-scheduled", title: brief.title });
@@ -279,7 +287,7 @@ async function runSystemCycle(source = "manual", forceSync = true) {
   if (!dailySent && telegram && shouldNotifyUrgent && Date.now() - lastUrgentSent >= 4 * 3600000) {
     if (brief.decisions.length) {
       try {
-        await sendTelegramBrief(telegram, brief);
+        await sendTelegramBrief(telegram, brief, notificationState.notifications);
         const sentAt = new Date().toISOString();
         await store.updateNotifications({ lastSentAt: sentAt, lastUrgentSentAt: sentAt });
         await store.addActivity({ type: "notification", status: "success", title: "Срочное уведомление отправлено в Telegram", detail: brief.title, source });
@@ -400,8 +408,9 @@ async function handleApi(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/telegram/brief") {
     if (!process.env.TELEGRAM_BRIDGE_SECRET) return sendJson(response, 503, { error: "Telegram bridge не настроен на сервере." });
     if (!bridgeSecretMatches(request)) return sendJson(response, 401, { error: "Недействительный bridge secret." });
+    const currentState = store.get();
     const brief = dashboardPayload().dailyBrief;
-    const text = formatDailyBrief(brief);
+    const text = formatDailyBrief(brief, currentState.notifications);
     const fingerprint = createHash("sha256").update(text).digest("hex");
     return sendJson(response, 200, { title: brief.title, generatedAt: brief.generatedAt, fingerprint, text });
   }
@@ -624,6 +633,21 @@ async function handleApi(request, response, pathname) {
     await store.recordDailySnapshot(buildDailySnapshot(currentState, analyzeState(currentState)));
     return sendJson(response, 200, dashboardPayload());
   }
+  if (request.method === "POST" && pathname === "/api/stock/google-sheet") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const sourceUrl = String(body.url || store.get().stockPlanning?.sourceUrl || "").trim();
+    if (!sourceUrl) return sendJson(response, 400, { error: "Укажите ссылку Google Sheets." });
+    try {
+      const imported = await fetchStockSheet(sourceUrl);
+      await store.updateStockPlanning(imported);
+      await store.addActivity({ type: "sync", status: "success", title: "Таблица остатков Google Sheets обновлена", detail: `Загружено строк: ${imported.rowCount}; источник: ${sourceUrl}`, source: "google-sheets" });
+      return sendJson(response, 200, dashboardPayload());
+    } catch (error) {
+      await store.addActivity({ type: "sync", status: "error", title: "Не удалось обновить таблицу остатков", detail: error.message, source: "google-sheets" });
+      return sendJson(response, 502, { error: error.message });
+    }
+  }
   const operationCollections = {
     competitors: "competitorTrackers", launches: "productLaunches", suppliers: "suppliers", compliance: "complianceDocuments"
   };
@@ -757,7 +781,7 @@ async function handleApi(request, response, pathname) {
     const body = await readJson(request);
     const patch = {};
     const ranges = {
-      targetDrr: [0, 100], maxBasketPrice: [0, 100000], maxHomePageSharePercent: [0, 100],
+      targetDrr: [0, 100], minCtr: [0, 100], maxBasketPrice: [0, 100000], maxHomePageSharePercent: [0, 100],
       minStockUnits: [0, 1000000], excessStockDays: [1, 3650]
     };
     for (const [key, [minimum, maximum]] of Object.entries(ranges)) {
@@ -765,6 +789,23 @@ async function handleApi(request, response, pathname) {
     }
     await store.updateSettings(patch);
     await store.addActivity({ type: "system", status: "success", title: "Лимиты контролёра обновлены", detail: `ДРР ≤ ${store.get().settings.targetDrr}%; цена корзины ≤ ${store.get().settings.maxBasketPrice} ₽; доля главной ≤ ${store.get().settings.maxHomePageSharePercent}%; минимальный остаток ${store.get().settings.minStockUnits} шт.` });
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/notifications") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const body = await readJson(request);
+    const allowedSections = new Set(["summary", "kpis", "categories", "advertising", "stock", "competitors", "finance", "journal", "recommendations", "dataQuality"]);
+    const requestedSections = Array.isArray(body.reportSections) ? body.reportSections.filter((item) => allowedSections.has(item)) : null;
+    const patch = {};
+    if (typeof body.dailyReportEnabled === "boolean") patch.dailyReportEnabled = body.dailyReportEnabled;
+    if (/^\d{2}:\d{2}$/.test(String(body.dailyReportTime || ""))) patch.dailyReportTime = String(body.dailyReportTime);
+    if (new Set(["source", "today", "yesterday", "7d", "30d", "90d"]).has(body.reportPeriod)) patch.reportPeriod = body.reportPeriod;
+    if (requestedSections) patch.reportSections = requestedSections.length ? requestedSections : ["summary"];
+    if (Number.isFinite(Number(body.lowStockThreshold))) patch.lowStockThreshold = Math.max(0, Math.min(1000000, Number(body.lowStockThreshold)));
+    for (const key of ["notifyUrgent", "notifyDrrExceeded", "notifyLowStock", "notifyCompetitorPrices"]) if (typeof body[key] === "boolean") patch[key] = body[key];
+    if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых настроек уведомлений." });
+    await store.updateNotifications(patch);
+    await store.addActivity({ type: "notification", status: "success", title: "Настройки Telegram-отчёта обновлены", detail: `Период: ${store.get().notifications.reportPeriod}; разделов: ${store.get().notifications.reportSections.length}.` });
     return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "POST" && pathname === "/api/integrations/openai") {
@@ -892,7 +933,7 @@ async function handleApi(request, response, pathname) {
     const credentials = vault.get("integration-telegram");
     if (!credentials) return sendJson(response, 409, { error: "Сначала подключите Telegram." });
     const brief = dashboardPayload().dailyBrief;
-    try { await sendTelegramBrief(credentials, brief); }
+    try { await sendTelegramBrief(credentials, brief, store.get().notifications); }
     catch (error) { return sendJson(response, 502, { error: error.message }); }
     const sentAt = new Date().toISOString();
     await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
@@ -901,9 +942,27 @@ async function handleApi(request, response, pathname) {
     return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "GET" && pathname === "/api/reports/daily.txt") {
-    const text = formatDailyBrief(dashboardPayload().dailyBrief);
+    const text = formatDailyBrief(dashboardPayload().dailyBrief, store.get().notifications);
     response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": "attachment; filename=marketops-daily-report.txt" });
     response.end(text);
+    return;
+  }
+  if (request.method === "GET" && pathname === "/api/reports/pnl.txt") {
+    const dashboard = dashboardPayload();
+    const pnl = dashboard.profitability;
+    const lines = [
+      "MarketOps · P&L отчёт",
+      `Сформирован: ${new Date().toISOString()}`,
+      "",
+      `Выручка: ${Math.round(pnl.totals.revenue).toLocaleString("ru-RU")} ₽`,
+      `Себестоимость и расходы: ${Math.round(pnl.totals.totalCosts).toLocaleString("ru-RU")} ₽`,
+      `Прибыль: ${Math.round(pnl.totals.profit).toLocaleString("ru-RU")} ₽`,
+      `Маржа: ${pnl.totals.margin ?? "нет данных"}%`,
+      "",
+      ...pnl.products.map((item) => `${item.sku};${item.name};выручка=${item.revenue};расходы=${item.cost + item.commission + item.logistics + item.storage + item.advertising + item.tax + item.other};прибыль=${item.profit};маржа=${item.margin ?? "нет данных"}%;качество=${item.completeness}%`)
+    ];
+    response.writeHead(200, { "Content-Type": "text/plain; charset=utf-8", "Content-Disposition": "attachment; filename=marketops-pnl.txt" });
+    response.end(lines.join("\n"));
     return;
   }
   if (request.method === "POST" && pathname === "/api/users") {

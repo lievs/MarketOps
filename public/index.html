@@ -27,6 +27,7 @@
           <button class="nav-item" data-view="excess-stock"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Избыточный сток</strong><small>Запасы более 60 дней</small></span></button>
           <button class="nav-item" data-view="finance"><span class="nav-icon">▣</span><span class="nav-copy"><strong>Финансовая сверка</strong><small>Акты и расхождения</small></span></button>
           <button class="nav-item" data-view="notifications"><span class="nav-icon">♧</span><span class="nav-copy"><strong>Уведомления</strong><small>История оповещений</small></span></button>
+          <button class="nav-item" data-view="journal"><span class="nav-icon">☷</span><span class="nav-copy"><strong>Журнал изменений</strong><small>Все действия и результат</small></span></button>
           <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span><span class="nav-copy"><strong>Настройки</strong><small>Лимиты и получатели</small></span></button>
         </nav>
 
@@ -64,6 +65,7 @@
 
           <section class="view active" id="view-overview">
             <div class="hero" id="hero"></div>
+            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Общая сводка</span><h2>Кабинеты и разделы отчёта</h2></div><span class="period-chip" id="overview-report-period"></span></div><div id="overview-report-sections" class="overview-report-sections"></div></article>
             <article class="panel summary-settings-panel">
               <div class="panel-header"><div><span class="eyebrow">Настройки сводки</span><h2>Что показывать в рабочем центре</h2></div><span class="period-chip">сохраняется в кабинете</span></div>
               <form id="summary-settings-form" class="inline-settings">
@@ -129,6 +131,12 @@
             <div class="section-intro"><div><span class="eyebrow">WB / WMS / SelSup</span><h2>Остатки</h2><p>Сверка доступных остатков по артикулам. Недоступные источники явно отмечаются без подстановки вымышленных значений.</p></div></div>
             <div class="ad-summary" id="stock-source-summary"></div>
             <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Артикул</th><th>Категория</th><th>WB</th><th>WMS</th><th>SelSup</th><th>Статус</th></tr></thead><tbody id="stock-reconciliation-table"></tbody></table></div></div>
+            <article class="panel panel-wide stock-planning-panel">
+              <div class="panel-header"><div><span class="eyebrow">Источник поставок</span><h2>Расчёт поставки на единый склад WB РФ</h2></div><span class="period-chip" id="stock-sheet-status">не загружено</span></div>
+              <form id="stock-sheet-form" class="inline-settings"><label class="form-field">Ссылка Google Sheets<input id="stock-sheet-url" type="url" required></label><button class="primary-button" type="submit">Обновить таблицу</button></form>
+              <p class="panel-copy">Используются только строки и колонки доступного листа. Если Google Sheets не отдаёт доступ, данные остаются «не загружено».</p>
+              <div class="table-scroll"><table><thead><tr><th>Кабинет</th><th>Артикул</th><th>Наименование</th><th>Заказы / день</th><th>Выкуп</th><th>WB РФ</th><th>В пути</th><th>Довезти</th><th>Отгрузить</th><th>Произвести</th><th>Статус</th><th>ФО</th></tr></thead><tbody id="stock-planning-table"></tbody></table></div>
+            </article>
           </section>
 
           <section class="view" id="view-excess-stock">
@@ -224,6 +232,7 @@
               <div class="table-toolbar"><input id="product-search" type="search" placeholder="Найти товар или артикул" aria-label="Поиск товара" /></div>
               <div class="table-scroll"><table><thead><tr><th>Товар</th><th>Продажи</th><th>Динамика</th><th>Выручка</th><th>Остаток</th><th>Покрытие</th><th>Возвраты</th></tr></thead><tbody id="products-table"></tbody></table></div>
             </div>
+            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">ABC-анализ</span><h2>Концентрация выручки по артикулам</h2></div><span class="period-chip" id="abc-method"></span></div><div class="ad-summary" id="abc-summary"></div><div class="table-scroll"><table><thead><tr><th>Группа</th><th>Артикул</th><th>Товар</th><th>Выручка</th><th>Доля</th><th>Накопленная доля</th><th>Прибыль</th></tr></thead><tbody id="abc-table"></tbody></table></div></article>
           </section>
 
           <section class="view" id="view-content">
@@ -255,13 +264,13 @@
             </article>
             <div class="ad-summary" id="ad-summary"></div>
             <div class="table-card">
-              <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th>Расход</th><th>CTR</th><th>Конверсия</th><th>CPO</th><th>ДРР</th><th>ROAS</th></tr></thead><tbody id="ads-table"></tbody></table></div>
+              <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th>Расход</th><th>CTR</th><th>Конверсия</th><th>CPO</th><th>ДРР</th><th>Цена корзины</th><th>Доля главной</th><th>ROAS</th></tr></thead><tbody id="ads-table"></tbody></table></div>
             </div>
           </section>
 
           <section class="view" id="view-finance">
-            <div class="section-intro">
-              <div><span class="eyebrow">Управленческий P&amp;L</span><h2>Прибыль и юнит-экономика</h2><p>Выручка, себестоимость, комиссии, логистика, хранение, реклама и налоги по каждому товару. Оценочные расходы помечаются отдельно.</p></div>
+              <div class="section-intro">
+              <div><span class="eyebrow">Управленческий P&amp;L</span><h2>P&amp;L и финансовые отчёты</h2><p>Выручка, себестоимость, комиссии, логистика, хранение, реклама и налоги по каждому товару. Оценочные расходы помечаются отдельно.</p></div><div class="report-actions"><a class="secondary-button button-link" href="/api/reports/pnl.txt" download>Скачать P&amp;L</a></div>
             </div>
             <div class="ad-summary" id="profit-summary"></div>
             <article class="panel economics-panel">
@@ -380,7 +389,25 @@
           </section>
 
           <section class="view" id="view-notifications">
-            <div class="section-intro"><div><span class="eyebrow">Контроль событий</span><h2>Уведомления</h2><p>История системных оповещений и результатов автоматических циклов.</p></div></div>
+            <div class="section-intro"><div><span class="eyebrow">Контроль событий</span><h2>Уведомления</h2><p>Настройте состав Telegram-отчёта, период сравнения и пороги тревог. История отправок и событий остаётся ниже.</p></div></div>
+            <article class="panel panel-wide">
+              <div class="panel-header"><div><span class="eyebrow">Telegram-отчёт</span><h2>Что и когда отправлять</h2></div><span class="period-chip" id="notification-report-status">не настроен</span></div>
+              <form id="notification-report-form" class="inline-settings">
+                <label>Период отчёта<select id="notification-report-period"><option value="source">Период источника</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="7d">Последние 7 дней</option><option value="30d">Последние 30 дней</option><option value="90d">Последние 90 дней</option></select></label>
+                <label>Минимальный остаток, шт.<input id="notification-low-stock" type="number" min="0" step="1"></label>
+                <label>Время ежедневного отчёта<input id="notification-report-time" type="time" value="09:00"></label>
+                <label class="check-row"><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label>
+                <label class="check-row"><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label>
+                <label class="check-row"><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label>
+                <label class="check-row"><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label>
+                <fieldset class="report-sections-fieldset"><legend>Разделы отчёта</legend><label><input type="checkbox" data-report-section="summary"> Итоги</label><label><input type="checkbox" data-report-section="kpis"> KPI</label><label><input type="checkbox" data-report-section="categories"> Категории</label><label><input type="checkbox" data-report-section="advertising"> Реклама</label><label><input type="checkbox" data-report-section="stock"> Остатки</label><label><input type="checkbox" data-report-section="competitors"> Конкуренты</label><label><input type="checkbox" data-report-section="finance"> P&amp;L и ABC</label><label><input type="checkbox" data-report-section="journal"> Журнал изменений</label><label><input type="checkbox" data-report-section="recommendations"> Рекомендации</label><label><input type="checkbox" data-report-section="dataQuality"> Качество данных</label></fieldset>
+                <button class="primary-button" type="submit">Сохранить настройки отчёта</button>
+              </form>
+              <p class="panel-copy">«Без сопоставимой базы» означает, что источник не передал предыдущий период или дневные срезы. Значение не подставляется искусственно.</p>
+            </article>
+            <div id="notification-settings" class="system-grid"></div>
+            <div class="ad-summary" id="notification-alert-summary"></div>
+            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Текущие сигналы</span><h2>ДРР, остатки и конкуренты</h2></div></div><div id="notification-alerts" class="activity-list"></div></article>
             <div class="table-card"><div class="activity-list" id="notifications-list"></div></div>
           </section>
 

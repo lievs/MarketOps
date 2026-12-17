@@ -59,6 +59,13 @@ export class JsonStore {
     this.state.recommendationOutcomes ||= [];
     this.state.financePlan ||= { items: [], horizonDays: 90, updatedAt: null };
     this.state.readyToShip ||= [];
+    this.state.stockPlanning = {
+      sourceUrl: "https://docs.google.com/spreadsheets/d/1cjqGfgo-GB7NW7iHRrZdM5brolQzMQxDRQulGPZnspU/edit?gid=477161983#gid=477161983",
+      sourceName: "Google Sheets · расчёт поставки WB РФ",
+      syncedAt: null,
+      rows: [],
+      ...this.state.stockPlanning
+    };
     this.state.economics = {
       commissionRate: 18, logisticsPerSale: 110, storagePerUnit: 4, taxRate: 6, otherCostRate: 1.5,
       ...this.state.economics
@@ -73,6 +80,9 @@ export class JsonStore {
     this.state.notifications = {
       telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null,
       lastUrgentSentAt: null, lastDailySentAt: null,
+      reportPeriod: "source", lowStockThreshold: 10, notifyDrrExceeded: true, notifyLowStock: true,
+      notifyCompetitorPrices: true,
+      reportSections: ["summary", "kpis", "categories", "advertising", "stock", "competitors", "finance", "journal", "recommendations", "dataQuality"],
       ...this.state.notifications
     };
     this.state.users ||= [{ id: "owner", name: "Владелец", role: "owner", active: true }];
@@ -250,6 +260,13 @@ export class JsonStore {
     return structuredClone(this.state.financePlan);
   }
 
+  async updateStockPlanning(payload) {
+    this.state.stockPlanning = { ...this.state.stockPlanning, ...payload };
+    this.state.meta.updatedAt = new Date().toISOString();
+    await this.save();
+    return structuredClone(this.state.stockPlanning);
+  }
+
   async upsertReadyToShip(items) {
     const map = new Map((this.state.readyToShip || []).map((item) => [item.key, item]));
     for (const item of items) map.set(item.key, item);
@@ -414,7 +431,12 @@ export class JsonStore {
     this.state.executionPolicy = { enabled: false, requireApproval: true, maxPriceChangePercent: 10, maxDailyAdSpend: 5000, allowedOperations: ["create_supply_plan", "create_content_task", "create_diagnostic", "create_work_item", "pause_campaign"] };
     this.state.executions = [];
     this.state.workItems = [];
-    this.state.notifications = { telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00", lastSentAt: null, lastUrgentSentAt: null, lastDailySentAt: null };
+    this.state.notifications = {
+      telegramEnabled: false, notifyUrgent: true, dailyReportEnabled: false, dailyReportTime: "09:00",
+      lastSentAt: null, lastUrgentSentAt: null, lastDailySentAt: null, reportPeriod: "source",
+      lowStockThreshold: 10, notifyDrrExceeded: true, notifyLowStock: true, notifyCompetitorPrices: true,
+      reportSections: ["summary", "kpis", "categories", "advertising", "stock", "competitors", "finance", "journal", "recommendations", "dataQuality"]
+    };
     this.state.users = [{ id: "owner", name: "Владелец", role: "owner", active: true }, { id: "analyst", name: "Аналитик", role: "analyst", active: true }, { id: "operator", name: "Оператор", role: "operator", active: true }];
     this.state.activeUserId = "owner";
     this.state.savedReports = [];

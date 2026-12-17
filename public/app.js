@@ -54,6 +54,7 @@ function renderAll() {
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
   renderActiveUser();
   renderHero();
+  renderOverviewReport();
   renderWbMonitoring();
   renderKpis();
   renderMarketplaceSummary();
@@ -112,13 +113,46 @@ function renderStockViews() {
   if (excessTable) {
     excessTable.innerHTML = excess.map((item) => `<tr><td class="product-cell"><strong>${escapeHtml(item.sku)}</strong><span>${escapeHtml(item.name)}</span></td><td>${escapeHtml(item.category || "Без категории")}</td><td>${escapeHtml(item.account || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td><span class="metric-status warn">${number.format(item.coverageDays)} дней</span></td></tr>`).join("") || `<tr><td colspan="5">Избыточных остатков не найдено.</td></tr>`;
   }
+  const planning = state.dashboard.stockPlanning || {};
+  const sourceStatus = $("#stock-sheet-status");
+  if (sourceStatus) sourceStatus.textContent = planning.syncedAt ? `обновлено ${formatDate(planning.syncedAt)} · ${planning.rowCount || planning.rows?.length || 0} строк` : "не загружено";
+  const sourceInput = $("#stock-sheet-url");
+  if (sourceInput) sourceInput.value = planning.sourceUrl || "";
+  const planningTable = $("#stock-planning-table");
+  if (planningTable) planningTable.innerHTML = planning.rows?.length ? planning.rows.map((row) => `<tr><td>${escapeHtml(row.account || "—")}</td><td><strong>${escapeHtml(row.sku || "—")}</strong></td><td>${escapeHtml(row.name || "—")}</td><td>${row.calculatedDailySpeed === null ? "—" : number.format(row.calculatedDailySpeed)}</td><td>${row.buyoutRate === null ? "—" : `${number.format(row.buyoutRate)}%`}</td><td>${row.wbStock === null ? "—" : number.format(row.wbStock)}</td><td>${row.inTransit === null ? "—" : number.format(row.inTransit)}</td><td>${row.needToDeliver === null ? "—" : number.format(row.needToDeliver)}</td><td>${row.shipNow === null ? "—" : number.format(row.shipNow)}</td><td>${row.needToProduce === null ? "—" : number.format(row.needToProduce)}</td><td><span class="metric-status ${row.status === "Нет продаж" ? "warn" : ""}">${escapeHtml(row.status || "—")}</span></td><td>ЦФО ${row.cfo ?? "—"}<br>УФО ${row.ufo ?? "—"}<br>СФО ${row.sfo ?? "—"}<br>ДФО ${row.dfo ?? "—"}<br>ПФО ${row.pfo ?? "—"}</td></tr>`).join("") : `<tr><td colspan="12">Таблица Google Sheets ещё не загружена.</td></tr>`;
 }
 
 function renderNotifications() {
   const list = $("#notifications-list");
   if (!list) return;
   const events = (state.dashboard.activity || []).slice(0, 30);
-  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
+  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.detail || event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.at || event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
+  const notifications = state.dashboard.notifications || {};
+  $("#notification-report-period").value = notifications.reportPeriod || "source";
+  $("#notification-low-stock").value = notifications.lowStockThreshold ?? state.dashboard.settings?.minStockUnits ?? 10;
+  $("#notification-report-time").value = notifications.dailyReportTime || "09:00";
+  $("#notification-daily-enabled").checked = Boolean(notifications.dailyReportEnabled);
+  $("#notification-drr-enabled").checked = notifications.notifyDrrExceeded !== false;
+  $("#notification-stock-enabled").checked = notifications.notifyLowStock !== false;
+  $("#notification-competitor-enabled").checked = notifications.notifyCompetitorPrices !== false;
+  const selectedSections = new Set(notifications.reportSections || []);
+  $$('[data-report-section]').forEach((input) => { input.checked = selectedSections.has(input.dataset.reportSection); });
+  $("#notification-report-status").textContent = state.dashboard.integrations.telegram.connected ? `Telegram ${state.dashboard.integrations.telegram.chatHint || "подключён"}` : "Telegram через внешний bridge";
+  const alerts = state.dashboard.dailyBrief?.alerts || {};
+  $("#notification-alert-summary").innerHTML = [["ДРР выше лимита", alerts.drr?.length || 0], ["Низкий остаток", alerts.lowStock?.length || 0], ["Изменения конкурентов", alerts.competitors?.length || 0]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  const alertRows = [...(alerts.drr || []).map((item) => ({ type: "ДРР", ...item })), ...(alerts.lowStock || []).map((item) => ({ type: "Остаток", ...item })), ...(alerts.competitors || []).map((item) => ({ type: "Конкурент", ...item }))];
+  $("#notification-alerts").innerHTML = alertRows.length ? alertRows.slice(0, 30).map((item) => `<div class="activity-item warning"><i></i><div><strong>${escapeHtml(item.type)} · ${escapeHtml(item.name || item.sku || "событие")}</strong><p>${escapeHtml(item.detail || "Изменение зафиксировано")}</p></div><time>${formatDate(item.at)}</time></div>`).join("") : `<div class="empty-state">Активных сигналов по заданным правилам нет.</div>`;
+}
+
+function renderOverviewReport() {
+  const target = $("#overview-report-sections");
+  const brief = state.dashboard.dailyBrief;
+  if (!target || !brief) return;
+  const kpis = (brief.kpis || []).slice(0, 6).map((item) => `<div class="ad-mini"><span>${escapeHtml(item.label)}</span><strong>${item.value === null || item.value === undefined ? "нет данных" : item.unit === "%" ? `${number.format(item.value)}%` : money.format(item.value)}</strong></div>`).join("");
+  const alerts = (brief.alerts?.drr?.length || 0) + (brief.alerts?.lowStock?.length || 0) + (brief.alerts?.competitors?.length || 0);
+  const categories = (brief.categories || []).slice(0, 5).map((item) => `<div><strong>${escapeHtml(item.name)}</strong><span>${number.format(item.sales)} шт. · ${money.format(item.revenue)} · ДРР ${item.drrToSales ?? "—"}%</span></div>`).join("");
+  $("#overview-report-period").textContent = brief.periodBasis?.current || "период источника";
+  target.innerHTML = `<div class="ad-summary">${kpis}<div class="ad-mini"><span>Сигналы</span><strong>${alerts}</strong></div><div class="ad-mini"><span>P&amp;L</span><strong>${money.format(brief.pnl?.profit || 0)}</strong></div></div><div class="overview-category-list"><h3>Категории</h3>${categories || "<p>Категории не переданы источником.</p>"}</div><p class="panel-copy">${escapeHtml(brief.periodBasis?.note || "")}</p>`;
 }
 
 function renderWbMonitoring() {
@@ -661,6 +695,12 @@ function renderProducts() {
     const marketplace = product.marketplace === "ozon" ? "Ozon" : "WB";
     return `<tr><td class="product-cell"><strong>${escapeHtml(product.name)} <span class="marketplace-badge ${product.marketplace === "ozon" ? "ozon" : ""}">${marketplace}</span></strong><span>${escapeHtml(product.sku)} · ID ${escapeHtml(product.nmId || product.productId || "—")}</span></td><td>${number.format(product.current.sales)} шт.</td><td>${trendCell(product.metrics.salesChange)}</td><td>${money.format(product.current.revenue)}</td><td>${number.format(product.stock)} шт.</td><td><span class="metric-status ${stockClass}">${stockDays === null ? "нет оценки" : `${number.format(stockDays)} дн.`}</span></td><td><span class="metric-status ${returnClass}">${product.metrics.returnRate === null ? "—" : `${number.format(product.metrics.returnRate)}%`}</span></td></tr>`;
   }).join("") || `<tr><td colspan="7">Товары не найдены.</td></tr>`;
+  const abc = state.dashboard.abcAnalysis || state.dashboard.dailyBrief?.abcAnalysis;
+  if (abc) {
+    $("#abc-method").textContent = abc.method;
+    $("#abc-summary").innerHTML = abc.summary.map((item) => `<div class="ad-mini"><span>Группа ${item.group}</span><strong>${item.products} SKU · ${money.format(item.revenue)}</strong></div>`).join("");
+    $("#abc-table").innerHTML = abc.rows.map((row) => `<tr><td><strong>${row.group || "нет данных"}</strong></td><td>${escapeHtml(row.sku || "—")}</td><td>${escapeHtml(row.name || "—")}</td><td>${money.format(row.revenue)}</td><td>${row.sharePercent === null ? "—" : `${number.format(row.sharePercent)}%`}</td><td>${row.cumulativePercent === null ? "—" : `${number.format(row.cumulativePercent)}%`}</td><td>${money.format(row.profit)}</td></tr>`).join("") || `<tr><td colspan="7">Для ABC-анализа нет выручки.</td></tr>`;
+  }
 }
 
 function trendCell(value) {
@@ -689,7 +729,7 @@ function renderAds() {
   if (adsMinStock) adsMinStock.value = settings.minStockUnits ?? 10;
   $("#ads-table").innerHTML = campaigns.map((campaign) => {
     const badDrr = campaign.metrics.drr !== null && campaign.metrics.drr > state.dashboard.settings.targetDrr * 1.25;
-    return `<tr><td class="product-cell"><strong>${escapeHtml(campaign.name)} <span class="marketplace-badge ${campaign.marketplace === "ozon" ? "ozon" : ""}">${campaign.marketplace === "ozon" ? "Ozon" : "WB"}</span></strong><span>${escapeHtml(campaign.id)} · ${escapeHtml(campaign.sku)}</span></td><td><span class="campaign-status ${campaign.status === "active" ? "" : "paused"}">${campaign.status === "active" ? "Активна" : "Пауза"}</span></td><td>${money.format(campaign.spend)}</td><td>${campaign.metrics.ctr ?? "—"}%</td><td>${campaign.metrics.conversion ?? "—"}%</td><td>${campaign.metrics.cpo === null ? "—" : money.format(campaign.metrics.cpo)}</td><td><span class="metric-status ${badDrr ? "bad" : ""}">${campaign.metrics.drr ?? "—"}%</span></td><td>${campaign.metrics.roas ?? "—"}</td></tr>`;
+    return `<tr><td class="product-cell"><strong>${escapeHtml(campaign.name)} <span class="marketplace-badge ${campaign.marketplace === "ozon" ? "ozon" : ""}">${campaign.marketplace === "ozon" ? "Ozon" : "WB"}</span></strong><span>${escapeHtml(campaign.id)} · ${escapeHtml(campaign.sku)}</span></td><td><span class="campaign-status ${campaign.status === "active" ? "" : "paused"}">${campaign.status === "active" ? "Активна" : "Пауза"}</span></td><td>${money.format(campaign.spend)}</td><td>${campaign.metrics.ctr ?? "—"}%</td><td>${campaign.metrics.conversion ?? "—"}%</td><td>${campaign.metrics.cpo === null ? "—" : money.format(campaign.metrics.cpo)}</td><td><span class="metric-status ${badDrr ? "bad" : ""}">${campaign.metrics.drr ?? "—"}%</span></td><td>${campaign.basketPrice === null || campaign.basketPrice === undefined ? "—" : money.format(campaign.basketPrice)}</td><td>${campaign.homePageSharePercent === null || campaign.homePageSharePercent === undefined ? "—" : `${number.format(campaign.homePageSharePercent)}%`}</td><td>${campaign.metrics.roas ?? "—"}</td></tr>`;
   }).join("");
 }
 
@@ -1070,6 +1110,37 @@ async function saveAdsSettings(event) {
   } catch (error) { showToast(error.message, "error"); }
 }
 
+async function saveNotificationSettings(event) {
+  event.preventDefault();
+  try {
+    const reportSections = $$('[data-report-section]:checked').map((input) => input.dataset.reportSection);
+    state.dashboard = await api("/api/notifications", { method: "PATCH", body: JSON.stringify({
+      reportPeriod: $("#notification-report-period").value,
+      lowStockThreshold: Number($("#notification-low-stock").value),
+      dailyReportTime: $("#notification-report-time").value,
+      dailyReportEnabled: $("#notification-daily-enabled").checked,
+      notifyDrrExceeded: $("#notification-drr-enabled").checked,
+      notifyLowStock: $("#notification-stock-enabled").checked,
+      notifyCompetitorPrices: $("#notification-competitor-enabled").checked,
+      reportSections
+    }) });
+    renderAll();
+    showToast("Настройки уведомлений сохранены");
+  } catch (error) { showToast(error.message, "error"); }
+}
+
+async function syncStockSheet(event) {
+  event.preventDefault();
+  const button = event.submitter;
+  if (button) { button.disabled = true; button.textContent = "Загружаем…"; }
+  try {
+    state.dashboard = await api("/api/stock/google-sheet", { method: "POST", body: JSON.stringify({ url: $("#stock-sheet-url").value.trim() }) });
+    renderAll();
+    showToast(`Таблица остатков обновлена: ${state.dashboard.stockPlanning.rowCount} строк`);
+  } catch (error) { showToast(error.message, "error"); }
+  finally { if (button) { button.disabled = false; button.textContent = "Обновить таблицу"; } }
+}
+
 async function sendAssistantTask(event) {
   event.preventDefault();
   const message = $("#assistant-message").value.trim();
@@ -1226,7 +1297,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "Финансовая сверка", notifications: "Уведомления", system: "Настройки" };
+  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "P&L и финансовая сверка", notifications: "Уведомления", journal: "Журнал изменений", system: "Настройки" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1320,7 +1391,8 @@ function bindEvents() {
     if (securityNote) settingsGrid.append(securityNote);
     const telegramPanel = $("#telegram-form")?.closest("article");
     const openAiPanel = $(".ai-settings-panel");
-    if (telegramPanel) settingsGrid.append(telegramPanel);
+    const notificationSettings = $("#notification-settings");
+    if (telegramPanel && notificationSettings) notificationSettings.append(telegramPanel);
     if (openAiPanel) settingsGrid.append(openAiPanel);
   }
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
@@ -1335,6 +1407,8 @@ function bindEvents() {
     panel.hidden = !panel.hidden;
   });
   $("#ads-settings-form").addEventListener("submit", saveAdsSettings);
+  $("#notification-report-form").addEventListener("submit", saveNotificationSettings);
+  $("#stock-sheet-form").addEventListener("submit", syncStockSheet);
   $("#run-agents").addEventListener("click", async () => {
     try { state.dashboard = await api("/api/agents/run", { method: "POST" }); renderAll(); showToast("Все активные агенты завершили анализ"); }
     catch (error) { showToast(error.message, "error"); }
