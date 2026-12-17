@@ -22,6 +22,20 @@ function finishMetrics(metrics) {
   };
 }
 
+function comparableWindows(accounts, field) {
+  if (accounts.length < 2 || accounts.every((account) => account.mode === "demo")) return true;
+  const windows = new Set(accounts.map((account) => account[field]));
+  return windows.size === 1 && !windows.has(null) && !windows.has("");
+}
+
+function basketMetrics(adSpend, advertisingCarts) {
+  return {
+    advertisingCarts,
+    basketPrice: Number.isFinite(adSpend) && adSpend >= 0 && advertisingCarts > 0
+      ? adSpend / advertisingCarts : null
+  };
+}
+
 export function buildOverview(state) {
   const productsByAccount = groupByAccount(state.products);
   const campaignsByAccount = groupByAccount(state.campaigns);
@@ -31,13 +45,20 @@ export function buildOverview(state) {
     const { id, marketplace, accountName, label, lastSyncAt, capabilityStatus = {} } = connection;
     const mode = connection.dataMode || "api";
     const products = productsByAccount.get(id) || [];
-    const campaigns = campaignsByAccount.get(id) || [];
+    const campaigns = (campaignsByAccount.get(id) || []).filter((campaign) =>
+      marketplace !== "wildberries" || campaign.wbStatus !== 4);
     const apiReady = mode === "api" && lastSyncAt && connection.status !== "error";
     const read = (module) => apiReady && capabilityStatus[module]?.state === "ok";
     const salesReady = mode !== "api" || (read("orders") && read("products") &&
       (marketplace !== "ozon" || (capabilityStatus.orders.overviewComplete ?? capabilityStatus.orders.records < 1000)));
     const advertisingReady = mode === "demo" ||
       (read("advertising") && capabilityStatus.advertising.overviewComplete === true);
+    const adSpend = advertisingReady ? (campaigns.length ? completeSum(campaigns.map((campaign) => campaign.spend)) : 0) : null;
+    let advertisingCarts = null;
+    if (marketplace === "wildberries" && advertisingReady) {
+      advertisingCarts = campaigns.length ? completeSum(campaigns.map((campaign) =>
+        Number.isSafeInteger(campaign.carts) && campaign.carts >= 0 ? campaign.carts : null)) : 0;
+    }
     function productTotal(period, field) {
       if (!salesReady) return null;
       return completeSum(products.map((product) => {
@@ -52,24 +73,28 @@ export function buildOverview(state) {
       orders: productTotal("current", "orders"),
       ordersRevenue: productTotal("current", "ordersRevenue"),
       revenue: productTotal("current", "revenue"),
-      adSpend: advertisingReady ? (campaigns.length ? completeSum(campaigns.map((campaign) => campaign.spend)) : 0) : null,
+      adSpend,
+      ...basketMetrics(adSpend, advertisingCarts),
       previousOrders: productTotal("previous", "orders"),
       previousRevenue: productTotal("previous", "revenue")
     });
+    const scan = connection.advertisingScan;
+    const basketWindow = mode === "api"
+      ? (scan?.start && scan?.end ? `${scan.start}/${scan.end}`
+        : (capabilityStatus.advertising?.updatedAt || lastSyncAt)?.slice(0, 10) || null)
+      : null;
     return {
       id, marketplace, name: label || accountName || id, accountName, mode, lastSyncAt,
       status: connection.status, included: hasWork ? mode !== "demo" : mode === "demo",
       periodKey: mode === "api" && capabilityStatus.orders?.updatedAt
         ? capabilityStatus.orders.updatedAt.slice(0, 10) : null,
-      metrics
+      basketWindow, metrics
     };
   });
 
   const included = accounts.filter((account) => account.included);
   // Imports have no common date window with API snapshots or other imports.
-  const groups = new Set(included.map((account) => account.periodKey));
-  const comparable = included.length < 2 || included.every((account) => account.mode === "demo") ||
-    (groups.size === 1 && !groups.has(null) && !groups.has(""));
+  const comparable = comparableWindows(included, "periodKey");
   const sameRevenueSource = included.every((account) => account.mode === "demo") ||
     new Set(included.map((account) => account.marketplace)).size <= 1;
   const revenueFields = new Set(["revenue", "previousRevenue"]);
@@ -77,5 +102,9 @@ export function buildOverview(state) {
     key, comparable && (sameRevenueSource || !revenueFields.has(key))
       ? completeSum(included.map((account) => account.metrics[key])) : null
   ]));
-  return { accounts, totals: finishMetrics(totals), comparable, sameRevenueSource };
+  const wbAccounts = included.filter((account) => account.marketplace === "wildberries");
+  const wbComparable = comparableWindows(wbAccounts, "basketWindow");
+  const wbSpend = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.adSpend)) : null;
+  const wbCarts = wbComparable ? completeSum(wbAccounts.map((account) => account.metrics.advertisingCarts)) : null;
+  return { accounts, totals: finishMetrics({ ...totals, ...basketMetrics(wbSpend, wbCarts) }), comparable, sameRevenueSource };
 }

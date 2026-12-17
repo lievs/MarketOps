@@ -119,7 +119,7 @@ button { cursor: pointer; }
   display: block; width: 100%; height: 40px; margin-top: 6px; padding: 0 10px;
   border: 1px solid var(--line); border-radius: 9px; background: white; color: var(--ink); font: inherit;
 }
-.kpi-grid { display: grid; grid-template-columns: repeat(5, minmax(138px, 1fr)); gap: 8px; margin: 12px 0 16px; overflow-x: auto; padding-bottom: 3px; }
+.kpi-grid { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(116px, 1fr); gap: 8px; margin: 12px 0 16px; overflow-x: auto; padding-bottom: 3px; }
 .marketplace-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; margin: 0 0 18px; }
 .marketplace-card { position: relative; overflow: hidden; background: white; border: 1px solid var(--line); border-radius: 16px; padding: 18px 20px; display: grid; grid-template-columns: auto 1fr; gap: 15px; align-items: center; box-shadow: 0 5px 20px rgba(38,53,81,.035); }
 .marketplace-logo { width: 46px; height: 46px; border-radius: 14px; display: grid; place-items: center; font-size: .8rem; font-weight: 850; color: white; background: linear-gradient(145deg, #7d3cff, #a744d9); }

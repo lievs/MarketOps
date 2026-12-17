@@ -60,3 +60,41 @@ test("импорт сохраняет фактическую сумму зака
   assert.equal(totals.revenue, null);
   assert.equal(totals.adSpend, null);
 });
+
+test("цена корзины WB использует общий расход и число рекламных добавлений", () => {
+  const state = {
+    connections: [cabinet("wb1"), cabinet("wb2"), cabinet("ozon", { marketplace: "ozon" })],
+    campaigns: [
+      { accountId: "wb1", wbStatus: 9, spend: 30, carts: 1 },
+      { accountId: "wb1", wbStatus: 4, spend: null, carts: null },
+      { accountId: "wb2", wbStatus: 11, spend: 20, carts: 4 },
+      { accountId: "ozon", spend: 1000 }
+    ]
+  };
+  const { accounts, totals } = buildOverview(state);
+  assert.equal(accounts[0].metrics.basketPrice, 30);
+  assert.equal(accounts[1].metrics.basketPrice, 5);
+  assert.equal(accounts[2].metrics.basketPrice, null);
+  assert.equal(totals.adSpend, 1050);
+  assert.equal(totals.advertisingCarts, 5);
+  assert.equal(totals.basketPrice, 10);
+});
+
+test("цена корзины сохраняет пропуски и не смешивает рекламные окна", () => {
+  const state = {
+    connections: [cabinet("wb1"), cabinet("wb2")],
+    campaigns: [{ accountId: "wb1", spend: 30 }, { accountId: "wb2", spend: 50, carts: 0 }]
+  };
+  let overview = buildOverview(state);
+  assert.equal(overview.accounts[0].metrics.advertisingCarts, null);
+  assert.equal(overview.accounts[1].metrics.advertisingCarts, 0);
+  assert.equal(overview.accounts[1].metrics.basketPrice, null);
+  assert.equal(overview.totals.basketPrice, null);
+
+  state.campaigns[0].carts = 3;
+  state.connections[0].advertisingScan = { start: "2026-11-17", end: "2026-12-16" };
+  state.connections[1].advertisingScan = { start: "2026-11-18", end: "2026-12-17" };
+  overview = buildOverview(state);
+  assert.equal(overview.accounts[0].metrics.basketPrice, 10);
+  assert.equal(overview.totals.basketPrice, null);
+});

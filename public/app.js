@@ -3,6 +3,7 @@ const state = { dashboard: null, view: "overview", actionFilter: "active", produ
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
 const money = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", maximumFractionDigits: 0 });
+const unitMoney = new Intl.NumberFormat("ru-RU", { style: "currency", currency: "RUB", minimumFractionDigits: 0, maximumFractionDigits: 2 });
 const number = new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 1 });
 
 const escapeHtml = (value) => String(value ?? "").replace(/[&<>'"]/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "'": "&#39;", '"': "&quot;" }[character]));
@@ -420,11 +421,11 @@ function renderOverview() {
     : !sameRevenueSource && !selected
       ? "WB и Ozon передают выручку на разной основе. Выручка и ДРР доступны отдельно по кабинету."
       : "Расход и ДРР отображаются при наличии полной статистики рекламы.";
-  renderOverviewMetrics(selected?.metrics || totals);
+  renderOverviewMetrics(selected?.metrics || totals, selected?.marketplace);
   renderOverviewAccounts(accounts, selected?.id);
 }
 
-function renderOverviewMetrics(metrics) {
+function renderOverviewMetrics(metrics, marketplace) {
   const change = (current, previous) => {
     if (current === null) return "";
     if (!(previous > 0)) return '<span class="trend neutral">Без сопоставимой базы</span>';
@@ -435,11 +436,17 @@ function renderOverviewMetrics(metrics) {
     ["Заказы, ₽", metrics.ordersRevenue, money, "₽", ""],
     ["Выручка", metrics.revenue, money, "₽", change(metrics.revenue, metrics.previousRevenue)],
     ["Расход рекламы", metrics.adSpend, money, "◎", ""],
+    ["Цена корзины WB", metrics.basketPrice, unitMoney, "₽", '<span class="trend neutral">За рекламное добавление</span>'],
     ["ДРР к выручке", metrics.drr, null, "%", ""]
   ];
   $("#kpi-grid").innerHTML = cards.map(([label, value, formatter, icon, detail]) => {
     const formatted = value === null ? "—" : formatter ? formatter.format(value) : `${number.format(value)}%`;
-    const description = value === null ? '<span class="trend neutral">Нет данных</span>' : detail;
+    let empty = "Нет данных";
+    if (label === "Цена корзины WB") {
+      if (marketplace && marketplace !== "wildberries") empty = "Доступно для WB";
+      else if (metrics.advertisingCarts === 0) empty = "Нет рекламных добавлений";
+    }
+    const description = value === null ? `<span class="trend neutral">${empty}</span>` : detail;
     return `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon" aria-hidden="true">${icon}</span></div>
       <div class="kpi-value">${formatted}</div>${description}</article>`;
   }).join("");
