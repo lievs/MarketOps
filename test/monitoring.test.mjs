@@ -74,7 +74,7 @@ test("реклама разделяет прямые расходы и атри�
   assert.equal(campaignDay([rollup["18"]], prior), null);
 });
 
-test("WB обходит все страницы РК и продолжает со второго пакета после 429", async (t) => {
+test("WB повторяет пакет РК после 429 и обходит все страницы", async (t) => {
   const [current, previous] = closedDays();
   const batchRequests = [];
   const row = (id) => ({ advertId: id, status: 9, nms: [{ nmId: 3, bids_kopecks: { search: 3000 } }] });
@@ -86,7 +86,7 @@ test("WB обходит все страницы РК и продолжает с�
     if (url.pathname.endsWith("/fullstats")) {
       const ids = url.searchParams.get("advertIds").split(",");
       batchRequests.push(ids.length);
-      if (batchRequests.length === 2) return Response.json({ message: "too many requests" }, { status: 429 });
+      if (batchRequests.length === 2) return new Response(JSON.stringify({ message: "too many requests" }), { status: 429, headers: { "retry-after": "0" } });
       return Response.json({ rows: ids.flatMap((advertId) => [current, previous].map((date) =>
         ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
     }
@@ -106,14 +106,12 @@ test("WB обходит все страницы РК и продолжает с�
   const seller = account("a");
   const first = await syncMarketplaceData("wildberries", { token: "fake" }, seller);
   assert.equal(first.campaigns.length, 51);
-  assert.equal(first.advertisingScan.cursor, 50);
-  assert.equal(first.capabilityStatus.advertising.overviewComplete, false);
-  const resumed = await syncMarketplaceData("wildberries", { token: "fake" }, { ...seller, advertisingScan: first.advertisingScan });
+  assert.equal(first.advertisingScan.cursor, 0);
+  assert.equal(first.capabilityStatus.advertising.overviewComplete, true);
   assert.deepEqual(batchRequests, [50, 1, 1]);
-  assert.equal(resumed.capabilityStatus.advertising.overviewComplete, true);
-  assert.equal(resumed.monitoringDays[current].advertising.sum, 510);
-  assert.equal(resumed.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
-  assert.equal(resumed.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
+  assert.equal(first.monitoringDays[current].advertising.sum, 510);
+  assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
+  assert.equal(first.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
 });
 
 test("импорт фактов ограничен кабинетом и завершённой датой, поддерживает убыток и явный ноль", () => {
