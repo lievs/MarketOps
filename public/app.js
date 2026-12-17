@@ -37,8 +37,10 @@ async function loadDashboard(showLoader = true) {
   try {
     state.dashboard = await api("/api/dashboard");
     renderAll();
+    return true;
   } catch (error) {
     showToast(error.message, "error");
+    return false;
   } finally {
     $("#loading").classList.add("hidden");
   }
@@ -52,10 +54,8 @@ function renderAll() {
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
   renderActiveUser();
-  renderHero();
+  renderOverview();
   renderWbMonitoring();
-  renderKpis();
-  renderMarketplaceSummary();
   renderStockViews();
   renderAgents();
   renderAssistantChat();
@@ -131,7 +131,10 @@ function renderNotifications() {
   $("#notification-competitor-enabled").checked = notifications.notifyCompetitorPrices !== false;
   const selectedSections = new Set(notifications.reportSections || []);
   $$('[data-report-section]').forEach((input) => { input.checked = selectedSections.has(input.dataset.reportSection); });
-  $("#notification-report-status").textContent = state.dashboard.integrations.telegram.connected ? `Telegram ${state.dashboard.integrations.telegram.chatHint || "подключён"}` : "Telegram через внешний bridge";
+  const telegram = state.dashboard.integrations.telegram;
+  $("#notification-report-status").textContent = telegram.connected
+    ? `Telegram ${telegram.chatHint || "подключён"}`
+    : telegram.bridgeConfigured ? "Доступен Telegram bridge" : "Telegram не настроен";
   const alerts = state.dashboard.dailyBrief?.alerts || {};
   $("#notification-alert-summary").innerHTML = [["ДРР выше лимита", alerts.drr?.length || 0], ["Низкий остаток", alerts.lowStock?.length || 0], ["Изменения конкурентов", alerts.competitors?.length || 0]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
   const alertRows = [...(alerts.drr || []).map((item) => ({ type: "ДРР", ...item })), ...(alerts.lowStock || []).map((item) => ({ type: "Остаток", ...item })), ...(alerts.competitors || []).map((item) => ({ type: "Конкурент", ...item }))];
@@ -264,11 +267,9 @@ function renderPermissionState() {
   $("#market-profile-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#choose-file").disabled = !canManageConnections;
   $("#reset-demo").disabled = !canManageSettings;
-  ["#automation-form", "#economics-form", "#execution-policy-form", "#telegram-form", "#ai-provider-form"].forEach((selector) => {
+  ["#automation-form", "#economics-form", "#execution-policy-form", "#telegram-form", "#ai-provider-form", "#control-limits-form", "#notification-report-form"].forEach((selector) => {
     $(selector).querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   });
-  const summarySettingsForm = $("#summary-settings-form");
-  if (summarySettingsForm) summarySettingsForm.querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageSettings; });
   $("#user-form").querySelectorAll("input, select, button").forEach((element) => { element.disabled = !canManageUsers; });
 }
 
@@ -277,55 +278,78 @@ function formatDate(value) {
   return new Intl.DateTimeFormat("ru-RU", { day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit" }).format(new Date(value));
 }
 
-function renderHero() {
-  const { summary } = state.dashboard;
-  const message = summary.urgentActions
-    ? `По подключённым кабинетам найдено ${summary.urgentActions} срочных отклонений. Проверьте рекомендации и подтвердите решения.`
-    : "По подключённым кабинетам срочных отклонений не найдено. Показатели обновляются по расписанию.";
-  const score = Math.max(0, Math.min(100, 100 - summary.urgentActions * 11 - (summary.activeActions - summary.urgentActions) * 3));
-  const dataMode = state.dashboard.dataMode;
-  const sourceMessage = dataMode === "live" ? "Рабочие данные API" : dataMode === "import" ? "Рабочие данные импорта" : dataMode === "mixed" ? "Смешаны рабочие и демонстрационные источники" : "Сейчас показан демонстрационный кабинет";
-  $("#hero").innerHTML = `
-    <div class="hero-content"><span class="eyebrow">Единый центр WB + Ozon</span><h2>${summary.urgentActions ? "Найдены отклонения" : "Все кабинеты работают стабильно"}</h2><p>${escapeHtml(message)}</p><span class="hero-data-mode ${escapeHtml(dataMode)}">${escapeHtml(sourceMessage)}</span></div>
-    <div class="hero-score"><strong>${score}</strong><span>индекс контроля из 100</span></div>`;
+const overviewModes = { demo: "Демо", api: "API", import: "Импорт" };
+const overviewMarketplace = { wildberries: "WB", ozon: "Ozon" };
+
+function overviewAccountName(account) {
+  const marketplace = overviewMarketplace[account.marketplace];
+  if (!marketplace || account.name.toLowerCase().startsWith(`${marketplace.toLowerCase()} ·`)) return account.name;
+  return `${marketplace} · ${account.name}`;
 }
 
-function renderMarketplaceSummary() {
-  $("#marketplace-grid").innerHTML = state.dashboard.marketplaceSummary.map((item) => {
-    const isOzon = item.marketplace === "ozon";
-    const connections = state.dashboard.connections.filter((connection) => connection.marketplace === item.marketplace && connection.enabled).length;
-    return `<article class="marketplace-card"><div class="marketplace-logo ${isOzon ? "ozon" : ""}">${isOzon ? "OZON" : "WB"}</div><div class="marketplace-info"><h3>${isOzon ? "Ozon" : "Wildberries"}</h3><p>${connections} активных кабинетов · ${item.products} товаров</p></div><div class="marketplace-stats"><div><span>Выручка</span><strong>${money.format(item.revenue)}</strong></div><div><span>Динамика</span><strong>${item.revenueChange > 0 ? "+" : ""}${number.format(item.revenueChange)}%</strong></div><div><span>Продажи</span><strong>${number.format(item.sales)} шт.</strong></div><div><span>ДРР</span><strong>${item.drr === null ? "—" : `${number.format(item.drr)}%`}</strong></div></div></article>`;
+function renderOverview() {
+  const { overview, meta } = state.dashboard;
+  const { accounts, totals, comparable, sameRevenueSource } = overview;
+  const selected = accounts.find((account) => account.id === state.overviewAccount);
+  const scope = selected ? [selected] : accounts.filter((account) => account.included);
+  state.overviewAccount = selected?.id || "";
+  const select = $("#overview-account");
+  select.replaceChildren(new Option("Все кабинеты", ""), ...accounts.map((account) =>
+    new Option(overviewAccountName(account) + (account.mode === "demo" ? " (демо)" : ""), account.id)
+  ));
+  select.value = state.overviewAccount;
+  select.disabled = accounts.length === 0;
+  $("#overview-heading").textContent = selected ? overviewAccountName(selected) : "Все кабинеты";
+  const source = [...new Set(scope.map((account) => overviewModes[account.mode] || account.mode))].join(" / ");
+  const period = comparable || selected
+    ? (scope.some((account) => account.mode === "import") ? "Период из файла" : meta?.periodLabel)
+    : "Разные периоды данных";
+  $("#overview-context").textContent = scope.length ? [source, period].filter(Boolean).join(" · ") : "Подключите кабинет, чтобы увидеть показатели.";
+  $("#overview-source-note").textContent = !comparable && !selected
+    ? "У кабинетов разные источники или даты срезов. Выберите кабинет для просмотра его показателей."
+    : !sameRevenueSource && !selected
+      ? "WB и Ozon передают выручку на разной основе. Выручка и ДРР доступны отдельно по кабинету."
+      : "Расход и ДРР отображаются при наличии полной статистики рекламы.";
+  renderOverviewMetrics(selected?.metrics || totals);
+  renderOverviewAccounts(accounts, selected?.id);
+}
+
+function renderOverviewMetrics(metrics) {
+  const change = (current, previous) => {
+    if (current === null) return "";
+    if (!(previous > 0)) return '<span class="trend neutral">Без сопоставимой базы</span>';
+    return trend((current / previous - 1) * 100);
+  };
+  const cards = [
+    ["Заказы, шт.", metrics.orders, number, "№", change(metrics.orders, metrics.previousOrders)],
+    ["Заказы, ₽", metrics.ordersRevenue, money, "₽", ""],
+    ["Выручка", metrics.revenue, money, "₽", change(metrics.revenue, metrics.previousRevenue)],
+    ["Расход рекламы", metrics.adSpend, money, "◎", ""],
+    ["ДРР к выручке", metrics.drr, null, "%", ""]
+  ];
+  $("#kpi-grid").innerHTML = cards.map(([label, value, formatter, icon, detail]) => {
+    const formatted = value === null ? "—" : formatter ? formatter.format(value) : `${number.format(value)}%`;
+    const description = value === null ? '<span class="trend neutral">Нет данных</span>' : detail;
+    return `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon" aria-hidden="true">${icon}</span></div>
+      <div class="kpi-value">${formatted}</div>${description}</article>`;
   }).join("");
 }
 
-function renderKpis() {
-  const s = state.dashboard.summary;
-  const summarySettings = state.dashboard.settings || {};
-  if ($("#summary-account-name")) $("#summary-account-name").value = state.dashboard.meta?.accountName || "Кабинет не указан источником";
-  if ($("#summary-target-drr")) $("#summary-target-drr").value = summarySettings.targetDrr ?? 14;
-  if ($("#summary-min-stock")) $("#summary-min-stock").value = summarySettings.minStockUnits ?? 10;
-  if ($("#summary-excess-days")) $("#summary-excess-days").value = summarySettings.excessStockDays ?? 60;
-  const cards = [
-    ["Выручка", money.format(s.revenue), trend(s.revenueChange), "₽"],
-    ["Продажи", number.format(s.sales), trend(s.salesChange), "#"],
-    ["Остаток", `${number.format(s.stock)} шт.`, `<span class="trend neutral">по всем артикулам</span>`, "□"],
-    ["Расход рекламы", money.format(s.adSpend), `<span class="trend neutral">за текущий период</span>`, "◎"],
-    ["Общий ДРР", s.drr === null ? "—" : `${number.format(s.drr)}%`, `<span class="trend ${s.drr > state.dashboard.settings.targetDrr ? "down" : "up"}">цель ≤ ${state.dashboard.settings.targetDrr}%</span>`, "%"]
-  ];
-  $("#kpi-grid").innerHTML = cards.map(([label, value, detail, icon]) => `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon">${icon}</span></div><div class="kpi-value">${value}</div>${detail}</article>`).join("");
-}
-
-async function saveSummarySettings(event) {
-  event.preventDefault();
-  try {
-    state.dashboard = await api("/api/settings/control-limits", { method: "PATCH", body: JSON.stringify({
-      targetDrr: Number($("#summary-target-drr").value),
-      minStockUnits: Number($("#summary-min-stock").value),
-      excessStockDays: Number($("#summary-excess-days").value)
-    }) });
-    renderAll();
-    showToast("Настройки сводки сохранены");
-  } catch (error) { showToast(error.message, "error"); }
+function renderOverviewAccounts(accounts, selectedId) {
+  const moduleStatus = (value) => value === null
+    ? '<span class="overview-status missing">Нет данных</span>'
+    : '<span class="overview-status ready">Получены</span>';
+  $("#overview-accounts-body").innerHTML = accounts.map((account) => {
+    const selected = account.id === selectedId;
+    const source = account.status === "error" ? "Ошибка обновления" : account.status === "partial" ? "Частично" : "";
+    const description = [overviewModes[account.mode], source].filter(Boolean).join(" · ");
+    return `<tr${selected ? ' class="selected"' : ""}>
+      <th scope="row"><button class="overview-account-link" type="button" data-overview-account="${escapeHtml(account.id)}" aria-pressed="${selected}">${escapeHtml(overviewAccountName(account))}</button>
+      ${account.accountName && account.accountName !== account.name ? `<small>${escapeHtml(account.accountName)}</small>` : ""}</th>
+      <td>${escapeHtml(description)}</td><td>${formatDate(account.lastSyncAt)}</td>
+      <td>${moduleStatus(account.metrics.orders)}</td><td>${moduleStatus(account.metrics.adSpend)}</td>
+    </tr>`;
+  }).join("") || '<tr><td colspan="5">Активных кабинетов нет.</td></tr>';
 }
 
 function renderAgents() {
@@ -831,8 +855,6 @@ function renderSystem() {
   const notifications = state.dashboard.notifications || {};
   $("#telegram-status").textContent = state.dashboard.integrations.telegram.connected ? `подключён ${state.dashboard.integrations.telegram.chatHint || ""}` : "не подключён";
   $("#telegram-urgent").checked = notifications.notifyUrgent !== false;
-  $("#telegram-daily").checked = Boolean(notifications.dailyReportEnabled);
-  $("#telegram-time").value = notifications.dailyReportTime || "09:00";
   $("#disconnect-telegram").disabled = !state.dashboard.integrations.telegram.connected;
   const openai = state.dashboard.integrations?.openai || {};
   $("#openai-status").textContent = openai.connected ? `${openai.provider === "chatgpt" ? "подписка ChatGPT" : "OpenAI API"} · ${openai.model}` : "не подключён";
@@ -973,7 +995,14 @@ async function connectTelegram(event) {
   const button = event.submitter;
   if (button) button.disabled = true;
   try {
-    state.dashboard = await api("/api/integrations/telegram", { method: "POST", body: JSON.stringify({ token: $("#telegram-token").value.trim(), chatId: $("#telegram-chat-id").value.trim(), notifyUrgent: $("#telegram-urgent").checked, dailyReportEnabled: $("#telegram-daily").checked, dailyReportTime: $("#telegram-time").value }) });
+    const notifications = state.dashboard.notifications || {};
+    state.dashboard = await api("/api/integrations/telegram", { method: "POST", body: JSON.stringify({
+      token: $("#telegram-token").value.trim(),
+      chatId: $("#telegram-chat-id").value.trim(),
+      notifyUrgent: $("#telegram-urgent").checked,
+      dailyReportEnabled: Boolean(notifications.dailyReportEnabled),
+      dailyReportTime: notifications.dailyReportTime || "09:00"
+    }) });
     $("#telegram-token").value = ""; renderAll(); showToast("Telegram подключён, тестовое сообщение отправлено");
   } catch (error) { showToast(error.message, "error"); }
   finally { if (button) button.disabled = false; }
@@ -1251,7 +1280,12 @@ async function createConnection(event) {
 function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
-  $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
+  $$(".nav-item").forEach((button) => {
+    const active = button.dataset.view === view;
+    button.classList.toggle("active", active);
+    if (active) button.setAttribute("aria-current", "page");
+    else button.removeAttribute("aria-current");
+  });
   const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "P&L и финансовая сверка", notifications: "Уведомления", journal: "Журнал изменений", system: "Настройки" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
@@ -1353,10 +1387,26 @@ function bindEvents() {
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
-  $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#refresh-button").addEventListener("click", async () => {
+    if (await loadDashboard(false)) showToast("Срез обновлён");
+  });
   $("#wb-account-filter").addEventListener("change", (event) => { state.wbAccount = event.target.value; renderWbMonitoring(); });
   $("#wb-category-filter").addEventListener("change", (event) => { state.wbCategory = event.target.value; renderWbMonitoring(); });
-  $("#summary-settings-form").addEventListener("submit", saveSummarySettings);
+  $("#overview-account").addEventListener("change", (event) => {
+    state.overviewAccount = event.target.value;
+    renderOverview();
+  });
+  $("#overview-accounts").addEventListener("click", (event) => {
+    const button = event.target.closest("[data-overview-account]");
+    if (!button) return;
+    state.overviewAccount = button.dataset.overviewAccount;
+    renderOverview();
+    $("#overview-account").focus({ preventScroll: true });
+  });
+  $("#overview-connections").addEventListener("click", () => {
+    switchView("system");
+    $("#connections-list").scrollIntoView({ block: "start" });
+  });
   $("#ads-settings-toggle").addEventListener("click", () => {
     const panel = $("#ads-settings-panel");
     panel.hidden = !panel.hidden;

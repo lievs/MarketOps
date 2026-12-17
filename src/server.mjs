@@ -4,6 +4,7 @@ import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
 import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { analyzeState } from "./analytics.mjs";
+import { buildOverview } from "./overview.mjs";
 import { buildAgentView } from "./agents.mjs";
 import { importProductRows } from "./importer.mjs";
 import { JsonStore } from "./store.mjs";
@@ -74,6 +75,7 @@ function dashboardPayload() {
   return {
     ...analysis,
     ...intelligence,
+    overview: buildOverview(currentState),
     operations,
     decisionMode: "advisory",
     decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
@@ -98,7 +100,11 @@ function dashboardPayload() {
     },
     notifications: currentState.notifications,
     integrations: {
-      telegram: { connected: Boolean(currentState.notifications?.telegramEnabled), chatHint: currentState.notifications?.telegramChatHint || null },
+      telegram: {
+        connected: Boolean(currentState.notifications?.telegramEnabled),
+        bridgeConfigured: Boolean(process.env.TELEGRAM_BRIDGE_SECRET),
+        chatHint: currentState.notifications?.telegramChatHint || null
+      },
       openai: {
         connected: Boolean(apiConnected || chatgpt?.sharing),
         apiConnected,

@@ -47,6 +47,11 @@ function numericReportValue(value) {
   return Number(String(value ?? "0").replace(/\s/g, "").replace(",", ".").replace(/[^\d.-]/g, "")) || 0;
 }
 
+function hasReportAmount(value) {
+  if (typeof value === "number") return Number.isFinite(value);
+  return typeof value === "string" && /^-?\d+(?:[.,]\d+)?$/.test(value.replace(/[\s₽]/g, ""));
+}
+
 function parseDelimitedReport(text) {
   const lines = String(text || "").replace(/^\uFEFF/, "").split(/\r?\n/).filter(Boolean);
   if (lines.length < 2) return [];
@@ -90,18 +95,22 @@ async function getOzonPerformanceDaily(credentials, bounds) {
   try { body = text ? JSON.parse(text) : {}; } catch { body = text; }
   if (!response.ok) throw new Error(typeof body === "string" ? body.slice(0, 300) : String(errorDetail(body, response.status)));
   const aggregates = new Map();
-  for (const row of reportRows(body)) {
+  const rows = reportRows(body);
+  let complete = rows.length > 0;
+  for (const row of rows) {
     const campaignId = String(reportField(row, ["campaignId", "campaign_id", "id", "ID", "Id"], /^ID$/i) || "");
+    const spend = reportField(row, ["spend", "expense", "moneySpent", "Расход, ₽", "Расход"], /расход/i);
+    if (!campaignId || !hasReportAmount(spend)) complete = false;
     if (!campaignId) continue;
     const current = aggregates.get(campaignId) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
     current.impressions += numericReportValue(reportField(row, ["views", "impressions", "shows", "Показы"], /показ/i));
     current.clicks += numericReportValue(reportField(row, ["clicks", "Клики"], /клик/i));
-    current.spend += numericReportValue(reportField(row, ["spend", "expense", "moneySpent", "Расход, ₽", "Расход"], /расход/i));
+    current.spend += numericReportValue(spend);
     current.orders += numericReportValue(reportField(row, ["orders", "ordersCount", "Заказы, шт.", "Заказы, шт"], /заказ.*шт/i));
     current.revenue += numericReportValue(reportField(row, ["revenue", "ordersMoney", "ordersSum", "Заказы, ₽"], /заказ.*₽/i));
     aggregates.set(campaignId, current);
   }
-  return { aggregates, records: reportRows(body).length };
+  return { aggregates, records: rows.length, complete };
 }
 
 async function getOzonCampaigns(credentials, bounds = null) {
@@ -110,7 +119,8 @@ async function getOzonCampaigns(credentials, bounds = null) {
     method: "GET",
     headers: { Authorization: `Bearer ${token}`, Accept: "application/json" }
   });
-  const rows = body.list || body.campaigns || [];
+  const sourceRows = body.list || body.campaigns;
+  const rows = Array.isArray(sourceRows) ? sourceRows : [];
   let stats = { aggregates: new Map(), records: 0 };
   let statisticsWarning = "";
   if (bounds) {
@@ -134,6 +144,9 @@ async function getOzonCampaigns(credentials, bounds = null) {
       };
     }),
     records: rows.length,
+    overviewComplete: Array.isArray(sourceRows) && !statisticsWarning &&
+      (rows.length ? stats.complete === true : stats.records === 0) &&
+      [...stats.aggregates.keys()].every((id) => rows.some((row) => String(row.id || row.campaignId || row.campaign_id) === id)),
     message: `${rows.length} кампаний из Ozon Performance API; ${stats.records} строк дневной статистики за 30 дней.${statisticsWarning}`
   };
 }
@@ -207,6 +220,7 @@ async function collect(name, statuses, warnings, task, optional = true) {
     const result = await task();
     const records = Array.isArray(result) ? result.length : Number(result?.records || 0);
     statuses[name] = capability("ok", result?.message || "Данные получены", records);
+    if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
     return result;
   } catch (error) {
     const message = error.message || String(error);
@@ -352,18 +366,26 @@ async function getWbReviews(credentials) {
 async function getWbCampaigns(credentials, bounds) {
   const rows = [];
   let next = "";
+  let listComplete = false;
   for (let page = 0; page < 20; page += 1) {
     // WB currently validates V3GetAdvertsParams.limit with a maximum of 50.
     // Keep pagination explicit so a large account is still fully traversed.
     const params = new URLSearchParams({ statuses: "4,7,9,11", limit: "50" });
     if (next) params.set("next", next);
     const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v3/adverts?${params}`, { method: "GET", headers: wbHeaders(credentials) });
-    rows.push(...(body.adverts || []));
-    if (!body.next || body.next === next) break;
+    if (!Array.isArray(body.adverts)) break;
+    rows.push(...body.adverts);
+    if (!body.next) {
+      listComplete = true;
+      break;
+    }
+    if (body.next === next) break;
     next = body.next;
   }
-  const statisticIds = rows.filter((row) => [7, 9, 11].includes(Number(row.status))).slice(0, 50).map((row) => row.advertId);
+  const eligibleIds = rows.filter((row) => [7, 9, 11].includes(Number(row.status))).map((row) => row.advertId);
+  const statisticIds = eligibleIds.slice(0, 50);
   const aggregateByCampaign = new Map();
+  const verifiedSpendIds = new Set();
   let statisticsWarning = "";
   if (statisticIds.length) {
     const params = new URLSearchParams({
@@ -375,8 +397,9 @@ async function getWbCampaigns(credentials, bounds) {
       for (const item of statRows) {
         const key = String(item.advertId || item.advert_id || "");
         if (!key) continue;
+        if (hasReportAmount(item.sum ?? item.spend)) verifiedSpendIds.add(key);
         const current = aggregateByCampaign.get(key) || { spend: 0, impressions: 0, clicks: 0, orders: 0, revenue: 0 };
-        current.spend += Number(item.sum || item.spend || 0);
+        current.spend += numericReportValue(item.sum ?? item.spend);
         current.impressions += Number(item.views || item.impressions || 0);
         current.clicks += Number(item.clicks || 0);
         current.orders += Number(item.orders || 0);
@@ -397,6 +420,7 @@ async function getWbCampaigns(credentials, bounds) {
         sku: row.nms?.length === 1 ? String(row.nms[0].nmId) : row.nms?.length ? `${row.nms.length} товаров` : "—"
       };
     }),
+    overviewComplete: listComplete && !statisticsWarning && eligibleIds.every((id) => verifiedSpendIds.has(String(id))),
     records: rows.length, message: `${rows.length} кампаний; статистика за 30 дней для ${statisticIds.length} кампаний.${statisticsWarning}`
   };
 }
@@ -520,7 +544,7 @@ async function getOzonAnalytics(headers, bounds) {
     aggregate.sales += metricNumber(values[3]) || metricNumber(values[0]);
     target.set(sku, aggregate);
   }
-  return { current, previous, records: rows.length };
+  return { current, previous, records: rows.length, overviewComplete: rows.length < 1000 };
 }
 
 async function getOzonFinance(headers) {

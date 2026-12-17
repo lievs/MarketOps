@@ -3,8 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta name="description" content="Операционный центр и цифровая команда для Wildberries и Ozon" />
-    <title>MarketOps — цифровая команда WB и Ozon</title>
+    <meta name="description" content="Аналитика кабинетов Wildberries и Ozon" />
+    <title>MarketOps — аналитика WB и Ozon</title>
     <link rel="stylesheet" href="/styles.css" />
   </head>
   <body>
@@ -13,13 +13,13 @@
         <div class="brand">
           <div class="brand-mark" aria-hidden="true">▦</div>
           <div>
-            <strong>WB Аналитика</strong>
-            <span>Операционный кабинет</span>
+            <strong>MarketOps</strong>
+            <span>WB и Ozon</span>
           </div>
         </div>
 
         <nav class="nav" aria-label="Основная навигация">
-          <button class="nav-item active" data-view="overview"><span class="nav-icon">▥</span><span class="nav-copy"><strong>Общая сводка</strong><small>Все кабинеты</small></span></button>
+          <button class="nav-item active" data-view="overview" aria-current="page"><span class="nav-icon">▥</span><span class="nav-copy"><strong>Общая сводка</strong><small>Показатели кабинетов</small></span></button>
           <button class="nav-item" data-view="ads"><span class="nav-icon">⌁</span><span class="nav-copy"><strong>Реклама</strong><small>Контроль РК и ДРР</small></span></button>
           <button class="nav-item" data-view="products"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Категории</strong><small>Динамика показателей</small></span></button>
           <button class="nav-item" data-view="stock"><span class="nav-icon">◇</span><span class="nav-copy"><strong>Остатки</strong><small>Сверка WB / WMS / SelSup</small></span></button>
@@ -33,12 +33,6 @@
 
         <div class="sidebar-footer">
           <span id="nav-action-count" hidden></span><span id="nav-agent-count" hidden></span><span id="nav-market-count" hidden></span>
-          <div class="automation-card">
-            <span class="eyebrow">Режим работы</span>
-              <strong><i class="status-dot"></i> Команда активна</strong>
-              <p>Профессиональный менеджер анализирует WB и Ozon, важные изменения проходят согласование.</p>
-          </div>
-          <div class="version">MarketOps · версия 2.3</div>
         </div>
       </aside>
 
@@ -47,7 +41,7 @@
           <button class="menu-button" id="menu-button" aria-label="Открыть меню">☰</button>
           <div>
             <p class="breadcrumb">WB + Ozon / <span id="account-name">Все кабинеты</span></p>
-            <h1 id="page-title">Центр управления</h1>
+            <h1 id="page-title">Общая сводка</h1>
           </div>
           <div class="topbar-actions">
             <label class="active-user"><span>Роль</span><select id="active-user-select" aria-label="Активный пользователь"></select></label>
@@ -55,7 +49,7 @@
               <span>Данные обновлены</span>
               <strong id="updated-at">—</strong>
             </div>
-            <button class="icon-button" id="refresh-button" aria-label="Обновить данные">↻</button>
+            <button class="icon-button" id="refresh-button" aria-label="Обновить срез">↻</button>
           </div>
         </header>
 
@@ -64,20 +58,36 @@
           <div class="toast" id="toast" role="status" aria-live="polite"></div>
 
           <section class="view active" id="view-overview">
-            <div class="hero" id="hero"></div>
-            <article class="panel summary-settings-panel">
-              <div class="panel-header"><div><span class="eyebrow">Настройки сводки</span><h2>Кабинет и показатели</h2></div><span class="period-chip">сохраняется в кабинете</span></div>
-              <form id="summary-settings-form" class="inline-settings">
-                <label>Кабинет<input id="summary-account-name" type="text" readonly></label>
-                <label>Сравнение<select id="summary-period"><option value="day">Вчера</option><option value="7d" selected>7 дней</option><option value="30d">30 дней</option></select></label>
-                <label>Лимит ДРР, %<input id="summary-target-drr" type="number" min="0" max="100" step="0.5"></label>
-                <label>Мин. остаток, шт.<input id="summary-min-stock" type="number" min="0" step="1"></label>
-                <label>Излишек от, дней<input id="summary-excess-days" type="number" min="1" step="1"></label>
-                <button class="primary-button" type="submit">Сохранить сводку</button>
-              </form>
+            <section class="overview-head" aria-labelledby="overview-heading">
+              <div>
+                <span class="eyebrow">Показатели кабинетов</span>
+                <h2 id="overview-heading">Все кабинеты</h2>
+                <p id="overview-context"></p>
+              </div>
+              <label class="overview-picker">Кабинет<select id="overview-account"><option value="">Все кабинеты</option></select></label>
+            </section>
+            <div class="kpi-grid" id="kpi-grid" aria-label="Ключевые показатели" aria-live="polite"></div>
+            <article class="panel overview-sources">
+              <div class="panel-header">
+                <div><h2>Источники данных</h2><p class="panel-copy" id="overview-source-note"></p></div>
+                <button class="secondary-button" id="overview-connections" type="button">Подключения</button>
+              </div>
+              <div class="table-scroll" id="overview-accounts">
+                <table><thead><tr><th scope="col">Кабинет</th><th scope="col">Источник</th><th scope="col">Обновление</th><th scope="col">Заказы</th><th scope="col">Реклама</th></tr></thead><tbody id="overview-accounts-body"></tbody></table>
+              </div>
             </article>
-            <div class="kpi-grid" id="kpi-grid"></div>
-            <div class="marketplace-grid" id="marketplace-grid"></div>
+            <details class="panel overview-settings">
+              <summary>Настройки сводки</summary>
+              <p class="panel-copy">Лимиты применяются ко всем кабинетам.</p>
+              <form id="control-limits-form" class="inline-settings">
+                <label>Макс. ДРР, %<input id="control-max-drr" type="number" min="0" max="100" step="0.5" required></label>
+                <label>Макс. цена корзины, ₽<input id="control-max-basket" type="number" min="0" step="10" required></label>
+                <label>Макс. доля главной, %<input id="control-max-home-share" type="number" min="0" max="100" step="1" required></label>
+                <label>Мин. остаток, шт.<input id="control-min-stock" type="number" min="0" step="1" required></label>
+                <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1" required></label>
+                <button class="primary-button" type="submit">Сохранить лимиты</button>
+              </form>
+            </details>
           </section>
 
           <section class="view" id="view-wb-monitoring">
@@ -365,13 +375,44 @@
             <div class="section-intro"><div><span class="eyebrow">Контроль событий</span><h2>Уведомления</h2><p>Настройте состав Telegram-отчёта, период сравнения и пороги тревог. История отправок и событий остаётся ниже.</p></div></div>
             <article class="panel panel-wide">
               <div class="panel-header"><div><span class="eyebrow">Telegram-отчёт</span><h2>Что и когда отправлять</h2></div><span class="period-chip" id="notification-report-status">не настроен</span></div>
-              <form id="notification-report-form" class="inline-settings">
-                <label>Период отчёта<select id="notification-report-period"><option value="source">Период источника</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="7d">Последние 7 дней</option><option value="30d">Последние 30 дней</option><option value="90d">Последние 90 дней</option></select></label>
-                <label>Минимальный остаток, шт.<input id="notification-low-stock" type="number" min="0" step="1"></label>
-                <label>Время ежедневного отчёта<input id="notification-report-time" type="time" value="09:00"></label>
-                <div class="notification-checks"><label class="check-row"><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label><label class="check-row"><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label><label class="check-row"><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label><label class="check-row"><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label></div>
-                <fieldset class="report-sections-fieldset"><legend>Разделы отчёта</legend><label><input type="checkbox" data-report-section="summary"> Итоги</label><label><input type="checkbox" data-report-section="kpis"> KPI</label><label><input type="checkbox" data-report-section="categories"> Категории</label><label><input type="checkbox" data-report-section="advertising"> Реклама</label><label><input type="checkbox" data-report-section="stock"> Остатки</label><label><input type="checkbox" data-report-section="competitors"> Конкуренты</label><label><input type="checkbox" data-report-section="finance"> P&amp;L и ABC</label><label><input type="checkbox" data-report-section="journal"> Журнал изменений</label><label><input type="checkbox" data-report-section="recommendations"> Рекомендации</label><label><input type="checkbox" data-report-section="dataQuality"> Качество данных</label></fieldset>
-                <button class="primary-button" type="submit">Сохранить настройки отчёта</button>
+              <form id="notification-report-form" class="notification-form">
+                <div class="notification-options">
+                  <fieldset class="notification-checks">
+                    <legend>Автоматические уведомления</legend>
+                    <label><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label>
+                    <label><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label>
+                    <label><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label>
+                    <label><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label>
+                  </fieldset>
+                  <fieldset class="notification-checks">
+                    <legend>Разделы отчёта</legend>
+                    <label><input type="checkbox" data-report-section="summary"> Итоги</label>
+                    <label><input type="checkbox" data-report-section="kpis"> KPI</label>
+                    <label><input type="checkbox" data-report-section="categories"> Категории</label>
+                    <label><input type="checkbox" data-report-section="advertising"> Реклама</label>
+                    <label><input type="checkbox" data-report-section="stock"> Остатки</label>
+                    <label><input type="checkbox" data-report-section="competitors"> Конкуренты</label>
+                    <label><input type="checkbox" data-report-section="finance"> P&amp;L и ABC</label>
+                    <label><input type="checkbox" data-report-section="journal"> Журнал изменений</label>
+                    <label><input type="checkbox" data-report-section="recommendations"> Рекомендации</label>
+                    <label><input type="checkbox" data-report-section="dataQuality"> Качество данных</label>
+                  </fieldset>
+                </div>
+                <div class="notification-schedule settings-form">
+                  <label class="form-field">Период отчёта
+                    <select id="notification-report-period">
+                      <option value="source">Период источника</option>
+                      <option value="today">Сегодня</option>
+                      <option value="yesterday">Вчера</option>
+                      <option value="7d">Последние 7 дней</option>
+                      <option value="30d">Последние 30 дней</option>
+                      <option value="90d">Последние 90 дней</option>
+                    </select>
+                  </label>
+                  <label class="form-field">Минимальный остаток, шт.<input id="notification-low-stock" type="number" min="0" step="1" required></label>
+                  <label class="form-field">Время ежедневного отчёта, МСК<input id="notification-report-time" type="time" value="09:00" required></label>
+                  <button class="primary-button" type="submit">Сохранить настройки отчёта</button>
+                </div>
               </form>
               <p class="panel-copy">«Без сопоставимой базы» означает, что источник не передал предыдущий период или дневные срезы. Значение не подставляется искусственно.</p>
             </article>
@@ -407,18 +448,6 @@
                 </form>
                 <div class="system-status" id="system-status"></div>
               </article>
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Контролёр кабинетов</span><h2>Допустимые лимиты</h2></div><span class="period-chip">применяются ко всем кабинетам</span></div>
-                <form id="control-limits-form" class="inline-settings">
-                  <label>Макс. ДРР, %<input id="control-max-drr" type="number" min="0" max="100" step="0.5"></label>
-                  <label>Макс. цена корзины, ₽<input id="control-max-basket" type="number" min="0" step="10"></label>
-                  <label>Макс. доля главной, %<input id="control-max-home-share" type="number" min="0" max="100" step="1"></label>
-                  <label>Мин. остаток, шт.<input id="control-min-stock" type="number" min="0" step="1"></label>
-                  <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1"></label>
-                  <button class="primary-button" type="submit">Сохранить лимиты</button>
-                </form>
-                  <p class="panel-copy">Цена корзины и доля главной проверяются только там, где рекламный API возвращает эти поля. Отсутствующие данные помечаются как недоступные.</p>
-              </article>
               <article class="panel">
                 <div class="panel-header"><div><span class="eyebrow">Безопасность</span><h2>Исполнение действий</h2></div><label class="switch" title="Разрешить только ручное выполнение после согласования"><input id="execution-enabled" type="checkbox"><span class="switch-track"></span></label></div>
                 <p class="panel-copy">Система не принимает решения самостоятельно: она анализирует данные и формирует рекомендации. Внешнее действие возможно только после ручного согласования пользователем и записывается в журнал.</p>
@@ -434,8 +463,6 @@
                   <label class="form-field">Токен бота<input id="telegram-token" type="password" autocomplete="off" placeholder="123456:ABC…"></label>
                   <label class="form-field">Chat ID<input id="telegram-chat-id" autocomplete="off" placeholder="-100…"></label>
                   <label class="check-row"><input id="telegram-urgent" type="checkbox" checked> Срочные уведомления</label>
-                  <label class="check-row"><input id="telegram-daily" type="checkbox"> Ежедневный отчёт</label>
-                  <label class="form-field">Время отчёта<input id="telegram-time" type="time" value="09:00"></label>
                   <div class="form-buttons"><button class="primary-button" type="submit">Проверить и подключить</button><button class="secondary-button" type="button" id="disconnect-telegram">Отключить</button></div>
                 </form>
               </article>
