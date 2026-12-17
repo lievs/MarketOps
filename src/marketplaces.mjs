@@ -30,7 +30,9 @@ function wbHeaders(credentials, json = false) {
 }
 
 async function requestWbFullStats(url, headers) {
-  const retryDelays = [0, 21000, 42000];
+  // WB fullstats has a per-minute quota. The first retry waits just over a minute
+  // when the response does not include Retry-After; test responses can override it.
+  const retryDelays = [0, 65000, 125000];
   let lastError;
   for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
     const delay = lastError?.retryAfterMs ?? retryDelays[attempt];
