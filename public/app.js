@@ -1337,6 +1337,14 @@ async function importReadyToShipExcel(file) {
 function bindEvents() {
   const settingsGrid = $("#view-system .system-grid");
   if (settingsGrid) {
+    const connectionIntro = $("#view-connections .section-intro");
+    const connectionSummary = $("#connections-summary");
+    const connectionList = $("#connections-list");
+    const securityNote = $("#view-connections .security-note");
+    if (connectionIntro) settingsGrid.append(connectionIntro);
+    if (connectionSummary) settingsGrid.append(connectionSummary);
+    if (connectionList) settingsGrid.append(connectionList);
+    if (securityNote) settingsGrid.append(securityNote);
     const telegramPanel = $("#telegram-form")?.closest("article");
     const openAiPanel = $(".ai-settings-panel");
     if (telegramPanel) settingsGrid.append(telegramPanel);
