@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { campaignDay, closedDays, fact, promotionFacts, ratio, shiftDay, total } from "./monitoring.mjs";
+import { campaignDay, closedDays, fact, moscowDay, partialCampaignDay, promotionFacts, ratio, shiftDay, total } from "./monitoring.mjs";
 
 const timeoutMs = 20000;
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -361,13 +361,16 @@ async function getWbStocks(credentials) {
   return { rows, stockByNm, pipelineByNm, warehousesByNm, records: rows.length };
 }
 
-async function getWbSales(credentials, bounds) {
+function requestWbStatistics(credentials, bounds) {
   const base = "https://statistics-api.wildberries.ru/api/v1/supplier";
   const query = `dateFrom=${encodeURIComponent(isoDate(bounds.previousStart))}&flag=0`;
-  const results = await Promise.allSettled([
+  return Promise.allSettled([
     requestJson(`${base}/orders?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 }),
     requestJson(`${base}/sales?${query}`, { method: "GET", headers: wbHeaders(credentials), timeoutMs: 60_000 })
   ]);
+}
+
+function wbSalesTotals(results, bounds) {
   const failures = results.filter((item) => item.status === "rejected").map((item) => item.reason);
   if (failures.length) {
     const throttles = failures.filter((error) => error.status === 429);
@@ -415,6 +418,31 @@ async function getWbSales(credentials, bounds) {
     delete metrics.ordersRevenueComplete;
   }
   return { current, previous, sales, records: (orders?.length || 0) + (sales?.length || 0) };
+}
+
+function wbOrderDays(rows, days) {
+  // The Statistics API may truncate a large response. Totals require a complete feed.
+  if (!Array.isArray(rows) || rows.length >= 80000) return {};
+  const byDay = Object.fromEntries(days.map((date) => [date, { byProduct: Object.create(null), missingMeansZero: true }]));
+  const seen = new Set();
+  for (const row of rows) {
+    const dateValue = typeof row.date === "string" && parseDate(row.date);
+    if (!dateValue) return {};
+    const date = /(?:Z|[+-]\d{2}:?\d{2})$/i.test(row.date) ? moscowDay(dateValue) : row.date.slice(0, 10);
+    if (!Object.hasOwn(byDay, date)) continue;
+    const sku = String(row.nmId ?? row.nmID ?? "");
+    if (!sku || typeof row.srid !== "string" || !row.srid || seen.has(row.srid) || typeof row.isCancel !== "boolean") {
+      delete byDay[date];
+      continue;
+    }
+    seen.add(row.srid);
+    if (row.isCancel) continue;
+    const metrics = byDay[date].byProduct[sku] ||= { orders: 0, orderRub: 0 };
+    metrics.orders += 1;
+    const price = hasReportAmount(row.priceWithDisc) ? fact(numericReportValue(row.priceWithDisc)) : null;
+    metrics.orderRub = total([metrics.orderRub, price]);
+  }
+  return byDay;
 }
 
 function wbSaleDays(rows, days) {
@@ -666,10 +694,10 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       !item.placementCodes.length && !Number.isFinite(item.homePageSharePercent)).length,
     nextRequestAt: retryAt
   };
-  const advertisingDays = complete
-    ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
+  const advertisingDays = Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)]));
+  const advertisingPartialDays = Object.fromEntries(reportDays.map((day) => [day, partialCampaignDay(observedCampaigns, day)]));
   return {
-    campaigns, advertisingDays, placementCodes, placementCoverage,
+    campaigns, advertisingDays, advertisingPartialDays, placementCodes, placementCoverage,
     scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete,
       placementRefreshPending: placementCoverage.pending > 0 },
     overviewComplete: complete, records: campaigns.length,
@@ -693,16 +721,24 @@ async function syncWildberries(credentials, connection, existingProducts) {
     ? capability("ok", `Получен контент ${cards.length} карточек`, cards.length)
     : capability("unavailable", "Контент карточек недоступен для этого токена.");
   const stockData = await collect("stocks", capabilityStatus, warnings, () => getWbStocks(credentials), true);
-  const salesData = await collect("orders", capabilityStatus, warnings, () =>
-    getWbSales(credentials, bounds), true, connection.capabilityStatus?.orders);
+  let orderStatistics = {};
+  const salesData = await collect("orders", capabilityStatus, warnings, async () => {
+    const results = await requestWbStatistics(credentials, bounds);
+    if (results[0].status === "fulfilled") orderStatistics = wbOrderDays(results[0].value, days);
+    return wbSalesTotals(results, bounds);
+  }, true, connection.capabilityStatus?.orders);
   const reviews = await collect("reviews", capabilityStatus, warnings, () => getWbReviews(credentials), true);
   const campaignData = await collect("advertising", capabilityStatus, warnings, () =>
     getWbCampaigns(credentials, bounds, connection.advertisingScan, days, connection.mainPlacements || []),
     true, connection.capabilityStatus?.advertising);
   if (campaignData && !campaignData.overviewComplete) warnings.push(`Реклама: ${campaignData.message}`);
   const prices = await collect("prices", capabilityStatus, warnings, () => getWbPrices(credentials), true);
-  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, () =>
-    getWbFunnel(credentials, days), true, connection.capabilityStatus?.dailyFunnel);
+  const funnel = await collect("dailyFunnel", capabilityStatus, warnings, async () => {
+    const rows = await getWbFunnel(credentials, days);
+    const records = Object.keys(rows[days[0]].byProduct).length;
+    if (!records) throw new Error("Дневная воронка WB не вернула ни одного товара.");
+    return { rows, records };
+  }, true, connection.capabilityStatus?.dailyFunnel);
   const overview = await collect("overviewOrders", capabilityStatus, warnings, () =>
     getWbOverviewOrders(credentials, bounds), true, connection.capabilityStatus?.overviewOrders);
   const salesDates = Array.from({ length: 30 }, (_, index) => shiftDay(days[0], -index));
@@ -751,7 +787,8 @@ async function syncWildberries(credentials, connection, existingProducts) {
   });
   const campaigns = campaignData?.campaigns.map((campaign) => ({ ...campaign, marketplace: "wildberries", accountId: connection.id }));
   const monitoringDays = Object.fromEntries([...new Set([...days, ...Object.keys(campaignData?.advertisingDays || {})])].map((day) => [day, {
-    orders: funnel?.[day], sales: sold[day], advertising: campaignData?.advertisingDays[day]
+    orders: funnel?.rows[day], orderStatistics: orderStatistics[day], sales: sold[day],
+    advertising: campaignData?.advertisingDays[day], advertisingPartial: campaignData?.advertisingPartialDays[day]
   }]));
   return {
     products, campaigns, warnings, capabilityStatus, monitoringDays, advertisingScan: campaignData?.scan,

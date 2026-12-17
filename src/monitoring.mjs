@@ -30,27 +30,41 @@ const definitions = [
   ["marginRub", "Маржа, ₽", " ₽"], ["carts", "Корзины факт", " шт."]
 ];
 
-function metrics(day, keys, all) {
-  const from = (source, field) => {
+function metrics(day, keys, all, marketplace) {
+  const from = (source, field, productKeys = keys) => {
     if (all && source && Object.hasOwn(source, "sum")) return source.sum;
-    if (!keys.length) return null;
-    return total(keys.map((key) => {
+    if (!productKeys.length) return source?.missingMeansZero ? 0 : null;
+    return total(productKeys.map((key) => {
       const item = source?.byProduct?.[key];
       const value = item?.[field] ?? day?.manual?.byProduct?.[key]?.[field];
       if (Number.isFinite(value)) return value;
       return !item && source?.missingMeansZero && (!source.zeroFields || source.zeroFields.includes(field)) ? 0 : null;
     }));
   };
-  const orders = from(day?.orders, "orders");
-  const orderRub = from(day?.orders, "orderRub");
+  const funnelKeys = (field) => marketplace === "wildberries" && day?.orders
+    ? keys.filter((key) => Object.hasOwn(day.orders.byProduct || {}, key) || Number.isFinite(day.manual?.byProduct?.[key]?.[field])) : keys;
+  const orderFact = (field) => {
+    const source = day?.orders;
+    const statistics = day?.orderStatistics;
+    const missingOrders = statistics && keys.some((key) => statistics.byProduct?.[key]?.orders > 0 && !Object.hasOwn(source?.byProduct || {}, key));
+    const value = from(source, field, funnelKeys(field));
+    if ((value === null || missingOrders) && statistics) {
+      const fallback = from(statistics, field);
+      if (fallback !== null) return { value: fallback, basis: "wb-statistics" };
+    }
+    return { value: missingOrders ? null : value };
+  };
+  const { value: orders, basis: ordersBasis } = orderFact("orders");
+  const { value: orderRub, basis: orderRubBasis } = orderFact("orderRub");
   const sales = from(day?.sales, "sales");
   const saleRub = from(day?.sales, "saleRub");
   const adSpend = from(day?.advertising, "adSpend");
   const marginRub = from(day?.finance, "marginRub");
-  return {
-    orders, orderRub, sales, saleRub, adSpend, marginRub, carts: from(day?.orders, "carts"),
+  return { values: {
+    orders, orderRub, sales, saleRub, adSpend, marginRub, carts: from(day?.orders, "carts", funnelKeys("carts")),
     drrOrders: ratio(adSpend, orderRub), drrSales: ratio(adSpend, saleRub), margin: ratio(marginRub, saleRub)
-  };
+  }, basis: { orders: ordersBasis, orderRub: orderRubBasis, drrOrders: orderRubBasis },
+  partialAd: all && adSpend === null ? day?.advertisingPartial : null };
 }
 
 export function monitoredConnections(state) {
@@ -68,7 +82,7 @@ export function buildMonitoringReport(state, now = new Date(), reportDay = close
     const catalog = new Map((state.products || []).filter((item) => item.accountId === account.id)
       .map((item) => [String(item.nmId || item.analyticsSku || item.sku), item.content?.category || item.category || "Без категории"]));
     for (const day of [today, prior]) {
-      for (const source of [day?.orders, day?.sales, day?.advertising, day?.finance, day?.manual]) {
+      for (const source of [day?.orders, day?.orderStatistics, day?.sales, day?.advertising, day?.finance, day?.manual]) {
         for (const [id, item] of Object.entries(source?.byProduct || {})) {
           if (!catalog.has(id) || catalog.get(id) === "Без категории") catalog.set(id, item.category || "Без категории");
         }
@@ -79,13 +93,19 @@ export function buildMonitoringReport(state, now = new Date(), reportDay = close
       categories.get(category).push(key);
     }
     const compare = (keys, all = false) => {
-      const current = metrics(today, keys, all);
-      const previous = metrics(prior, keys, all);
-      return definitions.map(([key, label, unit]) => ({
-        key, label, unit, value: current[key], previous: previous[key],
-        change: growth(current[key], previous[key]),
-        delta: unit === "%" && Number.isFinite(current[key]) && Number.isFinite(previous[key]) ? current[key] - previous[key] : null
-      }));
+      const current = metrics(today, keys, all, account.marketplace);
+      const previous = metrics(prior, keys, all, account.marketplace);
+      return definitions.map(([key, label, unit]) => {
+        const comparable = current.basis[key] === previous.basis[key];
+        const value = current.values[key];
+        const base = previous.values[key];
+        const partial = key === "adSpend" ? current.partialAd : null;
+        return {
+          key, label, unit, value: partial?.sum ?? value, previous: base, basis: current.basis[key], partial,
+          change: comparable ? growth(value, base) : null,
+          delta: comparable && unit === "%" && Number.isFinite(value) && Number.isFinite(base) ? value - base : null
+        };
+      });
     };
     return {
       id: account.id, name: account.label || account.accountName || account.id, mode: account.dataMode,
@@ -189,8 +209,8 @@ export function promotionFacts(rows, campaignIds, days, mainPlacements = []) {
     const explicitShare = direct.length === 1 && impressions === null ? fact(direct[0].mainPageSharePercent) : null;
     const homeShare = ratio(mainImpressions, impressions) ?? explicitShare;
     const dayFacts = Object.fromEntries(days.map((day) => {
-      const relevant = direct.filter((row) => row.date === day);
-      const spend = relevant.length ? fields(relevant, (row) => row.sum ?? row.spend) : null;
+      const relevant = direct.filter((row) => String(row.date || "").slice(0, 10) === day);
+      const spend = relevant.length && knownConversions ? fields(relevant, (row) => row.sum ?? row.spend) : null;
       const byProduct = {};
       if (relevant.length && relevant.every((row) => row.nmId && fact(row.sum ?? row.spend) !== null)) {
         for (const row of relevant) {
@@ -224,6 +244,12 @@ export function campaignDay(campaigns, day) {
     }
   }
   return { sum, byProduct, missingMeansZero: true };
+}
+
+export function partialCampaignDay(campaigns, day) {
+  const confirmed = campaigns.map((item) => item?.dayFacts?.[day]?.spend).filter(Number.isFinite);
+  return confirmed.length && confirmed.length < campaigns.length
+    ? { sum: total(confirmed), confirmed: confirmed.length, campaigns: campaigns.length } : null;
 }
 
 // Forecast stock, not immediately available inventory. Already returning units

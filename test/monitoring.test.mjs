@@ -118,13 +118,15 @@ test("WB повторяет пакет РК после 429 и обходит в�
       return Response.json({ data: { products: [{ product: { nmId: 3, subjectName: "Куртки" },
         statistic: { selected: stats(selectedPeriod), past: stats(pastPeriod) } }] } });
     }
-    if (url.pathname.includes("/cards/list")) return Response.json({ cards: [{ nmID: 3, vendorCode: "SKU", title: "Куртка" }] });
+    if (url.pathname.includes("/cards/list")) return Response.json({ cards: [
+      { nmID: 3, vendorCode: "SKU", title: "Куртка" }, { nmID: 4, vendorCode: "NO-ORDERS", title: "Карточка без заказов" }
+    ] });
     if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10, inWayToClient: 20, inWayFromClient: 4 }, { nmId: 3, quantity: 5, inWayToClient: 10, inWayFromClient: 2 }] });
     if (url.pathname.endsWith("/sales")) return Response.json([{ nmId: 3, date: current, saleID: "S1", finishedPrice: 70 }]);
     if (url.pathname.endsWith("/orders")) {
       ordersCalls += 1;
       if (throttle) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
-      return Response.json([{ nmId: 3, supplierArticle: "SKU", date: current, priceWithDisc: 125 }]);
+      return Response.json([{ nmId: 3, supplierArticle: "SKU", date: current, priceWithDisc: 125, srid: "order-1", isCancel: false }]);
     }
     if (url.pathname.endsWith("/goods/filter")) return Response.json({ data: { listGoods: [{ nmID: 3, sizes: [{ discountedPrice: 100 }] }] } });
     if (url.pathname.endsWith("/feedbacks")) return Response.json({ data: { feedbacks: [] } });
@@ -146,6 +148,12 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(first.products[0].stockFromClient, 6);
   assert.equal(first.products[0].stockBuyoutPercent, 67);
   assert.equal(first.capabilityStatus.overviewOrders.overviewOrders.ordersRevenue, 150);
+  assert.equal(first.capabilityStatus.dailyFunnel.records, 1);
+  const reportFor = (data) => buildMonitoringReport({ products: data.products,
+    connections: [{ ...seller, marketplace: "wildberries", monitoringDays: data.monitoringDays }] }, new Date(), current);
+  const readMetric = (report, key) => report.accounts[0].metrics.find((item) => item.key === key);
+  assert.equal(readMetric(reportFor(first), "orders").value, 3);
+  assert.equal(readMetric(reportFor(first), "orderRub").value, 150);
 
   throttle = true;
   const throttled = await syncMarketplaceData("wildberries", { token: "fake" }, seller, first.products);
@@ -155,6 +163,12 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.ok(throttled.advertisingScan.retryAt > Date.now() + 3_500_000);
   assert.ok(throttled.capabilityStatus.orders.retryAt > Date.now() + 3_500_000);
   assert.equal(throttled.products[0].current.ordersRevenue, 125);
+  const partialReport = reportFor(throttled);
+  assert.equal(readMetric(partialReport, "adSpend").value, 490);
+  assert.deepEqual(readMetric(partialReport, "adSpend").partial, { confirmed: 49, campaigns: 51, sum: 490 });
+  assert.equal(readMetric(partialReport, "adSpend").change, null);
+  assert.equal(readMetric(partialReport, "drrOrders").value, null);
+  assert.match(formatMonitoringDaily(partialReport, {}, { reportSections: ["kpis"] }), /490 ₽ \(частично, 49 из 51 РК\)/);
   const delayed = { ...seller, advertisingScan: throttled.advertisingScan, capabilityStatus: throttled.capabilityStatus };
   extraCampaign = true;
   await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
@@ -179,6 +193,38 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(batchRequests.length, 7);
   assert.equal(verified.capabilityStatus.advertising.overviewComplete, true);
   assert.equal(verified.monitoringDays[current].advertising.sum, 520);
+});
+
+test("дневной отчёт WB показывает заказы по статистике при недоступной воронке и продажах", async (t) => {
+  const [current, previous] = closedDays();
+  const seller = { ...account("wb-fallback"), marketplace: "wildberries" };
+  t.mock.method(globalThis, "fetch", async (value) => {
+    const url = new URL(value);
+    if (url.pathname.endsWith("/orders")) return Response.json([
+      { nmId: 3, date: `${previous}T22:12:01Z`, srid: "first", isCancel: false, priceWithDisc: 125 },
+      { nmId: 4, date: `${current}T01:50:32`, srid: "second", isCancel: false, priceWithDisc: 330 },
+      { nmId: 4, date: `${current}T04:20:15`, srid: "cancelled", isCancel: true, priceWithDisc: 200 },
+      { nmId: 3, date: previous, srid: "old", isCancel: false, priceWithDisc: 50 }
+    ]);
+    return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
+  });
+  const synced = await syncMarketplaceData("wildberries", { token: "fake" }, seller);
+  assert.deepEqual(synced.monitoringDays[current].orderStatistics.byProduct["3"], { orders: 1, orderRub: 125 });
+  assert.equal(synced.monitoringDays[current].orders, undefined);
+  assert.equal(synced.monitoringDays[current].sales, undefined);
+  const state = { products: synced.products, connections: [{ ...seller, monitoringDays: synced.monitoringDays }] };
+  const report = buildMonitoringReport(state, new Date(), current);
+  const read = (key) => report.accounts[0].metrics.find((item) => item.key === key);
+  assert.equal(read("orders").value, 2);
+  assert.equal(read("orders").change, 100);
+  assert.equal(read("orderRub").value, 455);
+  assert.equal(read("carts").value, null);
+  assert.match(formatMonitoringDaily(report, {}, { reportSections: ["kpis"] }), /455 ₽.*статистика WB, без отмен/);
+
+  synced.monitoringDays[previous].orders = { byProduct: { "3": { orders: 4, orderRub: 100 } } };
+  const mixed = buildMonitoringReport(state, new Date(), current).accounts[0].metrics.find((item) => item.key === "orderRub");
+  assert.equal(mixed.previous, 100);
+  assert.equal(mixed.change, null);
 });
 
 test("WB повторно проверяет старую статистику размещений, сохраняя расходы и лимит", async (t) => {
