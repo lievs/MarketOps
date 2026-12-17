@@ -9,9 +9,11 @@ export function formatMonitoringDaily(report, alerts, settings = {}, overview = 
   const selected = new Set(settings.reportSections || ["summary", "kpis", "categories", "stock", "finance"]);
   const metricLine = (item) => {
     if (item.value === null) return `• ${item.label} · н/д`;
+    if (item.partial) return `• ${item.label} · ${display.format(item.value)}${item.unit} (частично, ${item.partial.confirmed} из ${item.partial.campaigns} РК)`;
     const delta = item.delta === null ? "" : `, ${signed(item.delta)} п.п.`;
     const change = item.change === null ? `без базы${delta}` : `${signed(item.change)}%${delta}`;
-    return `• ${item.label} · ${display.format(item.value)}${item.unit} (${change})`;
+    const source = item.basis === "wb-statistics" ? " · статистика WB, без отмен" : "";
+    return `• ${item.label} · ${display.format(item.value)}${item.unit} (${change}${source})`;
   };
   const lines = [`MarketOps · ${report.day} МСК`, `Сравнение с ${report.previousDay}`];
   if (selected.has("summary")) lines.push(`Кабинеты: ${report.accounts.length}`);
@@ -33,6 +35,8 @@ export function formatMonitoringDaily(report, alerts, settings = {}, overview = 
       }
     }
     if (selected.has("advertising")) {
+      const dailySpend = account.metrics.find((item) => item.key === "adSpend");
+      if (!selected.has("kpis") && dailySpend) lines.push("", metricLine(dailySpend));
       const ad = overview?.accounts.find((item) => item.id === account.id && item.marketplace === "wildberries");
       if (ad) {
         const partial = ad.metrics.adSpend === null ? ad.advertisingProgress : null;
