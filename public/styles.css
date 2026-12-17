@@ -34,6 +34,13 @@
 .reconciliation-panel { margin-top: 18px; }
 .reconciliation-result { margin-top: 16px; }
 .reconciliation-result table { min-width: 760px; }
+.wb-monitoring-filters { margin-bottom: 18px; }
+.wb-monitoring-grid { margin-top: 18px; }
+.wb-monitoring-kpis { margin-top: 18px; }
+.wb-monitoring-kpis .ad-mini { min-width: 120px; }
+.wb-monitoring-grid table small { display: block; color: var(--muted); margin-top: 3px; }
+.wb-alert { display: grid; gap: 5px; padding: 11px 12px; margin-bottom: 9px; border-left: 3px solid var(--red); border-radius: 10px; background: var(--red-soft); }
+.wb-alert span { color: var(--muted); font-size: .78rem; }
 
 * { box-sizing: border-box; }
 body { margin: 0; background: var(--soft); color: var(--ink); min-width: 320px; }

@@ -1,4 +1,4 @@
-const state = { dashboard: null, view: "overview", actionFilter: "active", productQuery: "", contentQuery: "", contentStatus: "all", contentLimit: 30, marketFilter: "all", marketScore: 0, marketQuery: "", marketMode: "fit", marketWatchOnly: false, scenarioCandidateId: null, competitorId: null };
+const state = { dashboard: null, view: "overview", actionFilter: "active", productQuery: "", contentQuery: "", contentStatus: "all", contentLimit: 30, marketFilter: "all", marketScore: 0, marketQuery: "", marketMode: "fit", marketWatchOnly: false, scenarioCandidateId: null, competitorId: null, wbAccount: "all", wbCategory: "all" };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -56,6 +56,7 @@ function renderAll() {
   $("#nav-journal-count").textContent = data.activity?.length || 0;
   renderActiveUser();
   renderHero();
+  renderWbMonitoring();
   renderKpis();
   renderMarketplaceSummary();
   renderRevenueChart();
@@ -79,6 +80,58 @@ function renderAll() {
   renderDailyReport();
   renderReconciliation();
   renderPermissionState();
+}
+
+function renderWbMonitoring() {
+  const data = state.dashboard;
+  const products = (data.products || []).filter((item) => item.marketplace === "wildberries");
+  const campaigns = (data.campaigns || []).filter((item) => item.marketplace === "wildberries");
+  const connections = (data.connections || []).filter((item) => item.marketplace === "wildberries");
+  const accountNames = new Map(connections.map((item) => [item.id, item.accountName || item.label || item.id]));
+  const accountFilter = $("#wb-account-filter");
+  const categoryFilter = $("#wb-category-filter");
+  const categories = [...new Set(products.map((item) => item.content?.category || item.category || "Без категории"))].sort((a, b) => a.localeCompare(b, "ru"));
+  const accounts = [...new Set(products.map((item) => item.accountId).filter(Boolean))];
+  if (accountFilter) {
+    accountFilter.innerHTML = `<option value="all">Все кабинеты</option>${accounts.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(accountNames.get(id) || id)}</option>`).join("")}`;
+    accountFilter.value = accounts.includes(state.wbAccount) ? state.wbAccount : "all";
+  }
+  if (categoryFilter) {
+    categoryFilter.innerHTML = `<option value="all">Все категории</option>${categories.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`).join("")}`;
+    categoryFilter.value = categories.includes(state.wbCategory) ? state.wbCategory : "all";
+  }
+  const filtered = products.filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || (item.content?.category || item.category || "Без категории") === state.wbCategory));
+  const productKeys = new Set(filtered.map((item) => `${item.accountId}:${item.sku}`));
+  const filteredCampaigns = campaigns.filter((item) => state.wbAccount === "all" || item.accountId === state.wbAccount).filter((item) => {
+    if (state.wbCategory === "all") return true;
+    return productKeys.has(`${item.accountId}:${item.sku}`);
+  });
+  const profitability = data.profitability?.products || [];
+  const profitByKey = new Map(profitability.map((item) => [`${item.accountId}:${item.sku}`, item]));
+  const sum = (field, previous = false) => filtered.reduce((total, item) => total + Number(item[previous ? "previous" : "current"]?.[field] || 0), 0);
+  const adSpend = filteredCampaigns.reduce((total, item) => total + Number(item.spend || 0), 0);
+  const revenue = sum("revenue");
+  const orderRevenue = filtered.reduce((total, item) => total + Number(item.current?.orders || 0) * Number(item.price || 0), 0);
+  const profit = filtered.reduce((total, item) => total + Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0), 0);
+  const kpis = [["Заказы, шт.", sum("orders")], ["Продажи, шт.", sum("sales")], ["Продажи, ₽", money.format(revenue)], ["ДРР в заказы", orderRevenue ? `${number.format(adSpend / orderRevenue * 100)}%` : "н/д"], ["ДРР в продажи", revenue ? `${number.format(adSpend / revenue * 100)}%` : "н/д"], ["Реклама, ₽", money.format(adSpend)], ["Маржа, ₽", money.format(profit)], ["Маржа, %", revenue ? `${number.format(profit / revenue * 100)}%` : "н/д"]];
+  $("#wb-kpis").innerHTML = kpis.map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  $("#wb-monitoring-period").textContent = data.meta?.periodLabel || "Текущий период";
+  const byCategory = new Map();
+  for (const item of filtered) {
+    const name = item.content?.category || item.category || "Без категории";
+    const row = byCategory.get(name) || { name, orders: 0, sales: 0, revenue: 0, orderRevenue: 0, stock: 0, adSpend: 0, profit: 0 };
+    row.orders += Number(item.current?.orders || 0); row.sales += Number(item.current?.sales || 0); row.revenue += Number(item.current?.revenue || 0); row.orderRevenue += Number(item.current?.orders || 0) * Number(item.price || 0); row.stock += Number(item.stock || 0); row.profit += Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0); byCategory.set(name, row);
+  }
+  for (const campaign of filteredCampaigns) {
+    const product = filtered.find((item) => item.accountId === campaign.accountId && String(item.sku) === String(campaign.sku));
+    const name = product?.content?.category || product?.category || "Без категории";
+    if (byCategory.has(name)) byCategory.get(name).adSpend += Number(campaign.spend || 0);
+  }
+  $("#wb-categories").innerHTML = [...byCategory.values()].sort((a, b) => b.revenue - a.revenue).map((row) => `<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${number.format(row.orders)}<small>${money.format(row.orderRevenue)}</small></td><td>${number.format(row.sales)}<small>${money.format(row.revenue)}</small></td><td>${row.orderRevenue ? number.format(row.adSpend / row.orderRevenue * 100) : "н/д"}% / ${row.revenue ? number.format(row.adSpend / row.revenue * 100) : "н/д"}%</td><td>${money.format(row.adSpend)}</td><td>${money.format(row.profit)}<small>${row.revenue ? number.format(row.profit / row.revenue * 100) : "н/д"}%</small></td><td>${number.format(row.stock)} шт.</td></tr>`).join("") || `<tr><td colspan="7">Данных WB пока нет.</td></tr>`;
+  const alerts = filteredCampaigns.filter((item) => item.metrics?.drr !== null && item.metrics?.drr > Number(data.settings?.targetDrr || 14));
+  $("#wb-campaign-alerts").innerHTML = alerts.length ? alerts.map((item) => `<div class="wb-alert"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.id)} · ДРР ${number.format(item.metrics.drr)}% · расход ${money.format(item.spend)}</span></div>`).join("") : `<p class="empty-state">Превышений по доступным данным нет.</p>`;
+  const excess = (data.dailyBrief?.excessStock || []).filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || item.category === state.wbCategory));
+  $("#wb-stock").innerHTML = excess.map((item) => `<tr><td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.sku)}</td><td>${escapeHtml(accountNames.get(item.accountId) || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td class="${item.coverageDays > 60 ? "negative" : ""}">${number.format(item.coverageDays)} дней</td></tr>`).join("") || `<tr><td colspan="5">Излишки не выявлены или источник остатков недоступен.</td></tr>`;
 }
 
 function renderAssistantChat() {
@@ -1161,7 +1214,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Центр управления", agents: "Профессиональный менеджер", products: "Товары", ads: "Реклама и рекламные настройки", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", journal: "Журнал работы", connections: "Подключения", system: "ИИ и уведомления" };
+  const titles = { overview: "Центр управления", "wb-monitoring": "WB мониторинг", agents: "Профессиональный менеджер", products: "Товары", ads: "Реклама и рекламные настройки", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", journal: "Журнал работы", connections: "Подключения", system: "ИИ и уведомления" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1254,6 +1307,8 @@ function bindEvents() {
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
   $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#wb-account-filter").addEventListener("change", (event) => { state.wbAccount = event.target.value; renderWbMonitoring(); });
+  $("#wb-category-filter").addEventListener("change", (event) => { state.wbCategory = event.target.value; renderWbMonitoring(); });
   $("#summary-settings-form").addEventListener("submit", saveSummarySettings);
   $("#ads-settings-toggle").addEventListener("click", () => {
     const panel = $("#ads-settings-panel");

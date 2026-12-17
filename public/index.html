@@ -20,6 +20,7 @@
 
         <nav class="nav" aria-label="Основная навигация">
           <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span>Сводка</button>
+          <button class="nav-item" data-view="wb-monitoring"><span class="nav-icon">◈</span>WB мониторинг</button>
           <button class="nav-item" data-view="products"><span class="nav-icon">□</span>Товары</button>
           <button class="nav-item" data-view="ads"><span class="nav-icon">◎</span>Реклама</button>
           <button class="nav-item" data-view="supply"><span class="nav-icon">▦</span>Поставки</button>
@@ -102,6 +103,26 @@
                 </div>
                 <p class="panel-copy">Показатели рассчитываются по подключённым кабинетам и настройкам ниже. Система собирает факты, отмечает отклонения и готовит решения к согласованию.</p><span id="workplaces" hidden></span>
               </article>
+            </div>
+          </section>
+
+          <section class="view" id="view-wb-monitoring">
+            <div class="section-intro">
+              <div><span class="eyebrow">Wildberries / контроль кабинетов</span><h2>WB мониторинг</h2><p>Единый срез заказов, продаж, рекламы, маржинальности и остатков по подключённым кабинетам.</p></div>
+              <div class="header-actions"><span class="period-chip" id="wb-monitoring-period">—</span></div>
+            </div>
+            <article class="panel wb-monitoring-filters">
+              <div class="panel-header"><div><span class="eyebrow">Фильтры</span><h2>Область отчёта</h2></div><span class="period-chip">пустые данные не заменяются нулём</span></div>
+              <div class="inline-settings">
+                <label>Кабинет<select id="wb-account-filter"><option value="all">Все кабинеты</option></select></label>
+                <label>Категория<select id="wb-category-filter"><option value="all">Все категории</option></select></label>
+              </div>
+            </article>
+            <div class="ad-summary wb-monitoring-kpis" id="wb-kpis"></div>
+            <div class="dashboard-grid wb-monitoring-grid">
+              <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Продажи и экономика</span><h2>По категориям</h2></div></div><div class="table-scroll"><table><thead><tr><th>Категория</th><th>Заказы, шт./₽</th><th>Продажи, шт./₽</th><th>ДРР заказов / продаж</th><th>Реклама</th><th>Маржа</th><th>Остаток</th></tr></thead><tbody id="wb-categories"></tbody></table></div></article>
+              <article class="panel"><div class="panel-header"><div><span class="eyebrow">Контроль рекламы</span><h2>Отклонения</h2></div></div><div id="wb-campaign-alerts"></div></article>
+              <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Запасы</span><h2>Покрытие более 60 дней</h2></div></div><div class="table-scroll"><table><thead><tr><th>Категория</th><th>Артикул</th><th>Кабинет</th><th>Остаток</th><th>Покрытие</th></tr></thead><tbody id="wb-stock"></tbody></table></div></article>
             </div>
           </section>
 
