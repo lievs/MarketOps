@@ -78,19 +78,20 @@ test("WB повторяет пакет РК после 429 и обходит в�
   const [current, previous] = closedDays();
   const batchRequests = [];
   let throttle = false;
+  let extraCampaign = false;
   let ordersCalls = 0;
   const row = (id) => ({ advertId: id, status: 9, nms: [{ nmId: 3, bids_kopecks: { search: 3000 } }] });
   t.mock.method(globalThis, "fetch", async (value, options) => {
     const url = new URL(value);
     if (url.pathname.endsWith("/adverts")) return Response.json(url.searchParams.has("next")
-      ? { adverts: [row(51)] }
+      ? { adverts: extraCampaign ? [row(51), row(52)] : [row(51)] }
       : { adverts: Array.from({ length: 50 }, (_, index) => row(index + 1)), next: "tail" });
     if (url.pathname.endsWith("/fullstats")) {
       const ids = url.searchParams.get("advertIds").split(",");
-      batchRequests.push(ids.length);
+      batchRequests.push(ids);
       if (throttle && ids.length === 1) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
       if (batchRequests.length === 2) return new Response(JSON.stringify({ message: "too many requests" }), { status: 429, headers: { "retry-after": "0" } });
-      return Response.json({ rows: ids.flatMap((advertId) => [current, previous].map((date) =>
+      return Response.json({ rows: ids.filter((id) => !throttle || id !== "1").flatMap((advertId) => [current, previous].map((date) =>
         ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
     }
     if (url.pathname.endsWith("/products")) {
@@ -114,9 +115,9 @@ test("WB повторяет пакет РК после 429 и обходит в�
   const seller = account("a");
   const first = await syncMarketplaceData("wildberries", { token: "fake" }, seller);
   assert.equal(first.campaigns.length, 51);
-  assert.equal(first.advertisingScan.cursor, 0);
+  assert.equal(first.advertisingScan.pending, false);
   assert.equal(first.capabilityStatus.advertising.overviewComplete, true);
-  assert.deepEqual(batchRequests, [50, 1, 1]);
+  assert.deepEqual(batchRequests.map((ids) => ids.length), [50, 1, 1]);
   assert.equal(first.monitoringDays[current].advertising.sum, 510);
   assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
   assert.equal(first.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
@@ -129,20 +130,36 @@ test("WB повторяет пакет РК после 429 и обходит в�
 
   throttle = true;
   const throttled = await syncMarketplaceData("wildberries", { token: "fake" }, seller, first.products);
-  assert.equal(throttled.advertisingScan.cursor, 50);
-  assert.equal(throttled.campaigns.filter((item) => Number.isFinite(item.spend)).length, 50);
+  assert.equal(throttled.advertisingScan.pending, true);
+  assert.equal(Object.keys(throttled.advertisingScan.entries).length, 50);
+  assert.equal(throttled.campaigns.filter((item) => Number.isFinite(item.spend)).length, 49);
   assert.ok(throttled.advertisingScan.retryAt > Date.now() + 3_500_000);
   assert.ok(throttled.capabilityStatus.orders.retryAt > Date.now() + 3_500_000);
   assert.equal(throttled.products[0].current.ordersRevenue, 125);
   const delayed = { ...seller, advertisingScan: throttled.advertisingScan, capabilityStatus: throttled.capabilityStatus };
+  extraCampaign = true;
   await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
   assert.equal(ordersCalls, 2);
-  assert.deepEqual(batchRequests, [50, 1, 1, 50, 1]);
+  assert.deepEqual(batchRequests.map((ids) => ids.length), [50, 1, 1, 50, 1]);
   throttle = false;
   delayed.advertisingScan.retryAt = Date.now() - 1;
   const resumed = await syncMarketplaceData("wildberries", { token: "fake" }, delayed, first.products);
-  assert.deepEqual(batchRequests, [50, 1, 1, 50, 1, 1]);
-  assert.equal(resumed.capabilityStatus.advertising.overviewComplete, true);
+  const remainingId = batchRequests[4][0];
+  assert.deepEqual(batchRequests.at(-1), [remainingId, "52"].sort());
+  assert.equal(batchRequests.length, 6);
+  assert.equal(resumed.campaigns.length, 52);
+  assert.equal(resumed.campaigns.find((item) => item.id === "1").spend, null);
+  assert.equal(resumed.capabilityStatus.advertising.overviewComplete, false);
+  assert.equal(resumed.advertisingScan.pending, false);
+  assert.match(resumed.capabilityStatus.advertising.message, /проверено 52 из 52, расходы подтверждены для 51/);
+  await syncMarketplaceData("wildberries", { token: "fake" }, { ...seller, advertisingScan: resumed.advertisingScan }, first.products);
+  assert.equal(batchRequests.length, 6);
+  const afterWait = { ...resumed.advertisingScan, recheckAt: Date.now() - 1 };
+  const verified = await syncMarketplaceData("wildberries", { token: "fake" }, { ...seller, advertisingScan: afterWait }, first.products);
+  assert.deepEqual(batchRequests[6], ["1"]);
+  assert.equal(batchRequests.length, 7);
+  assert.equal(verified.capabilityStatus.advertising.overviewComplete, true);
+  assert.equal(verified.monitoringDays[current].advertising.sum, 520);
 });
 
 test("MarketOps запускает bridge через GitHub Actions", async (t) => {
