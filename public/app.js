@@ -48,21 +48,15 @@ function renderAll() {
   const data = state.dashboard;
   $("#account-name").textContent = data.meta?.accountName || "Кабинет";
   $("#updated-at").textContent = formatDate(data.meta?.updatedAt);
-  $("#period-label").textContent = data.meta?.periodLabel || "Текущий период";
   $("#nav-action-count").textContent = data.summary.activeActions;
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
   renderActiveUser();
   renderHero();
-  renderOverviewReport();
   renderWbMonitoring();
   renderKpis();
   renderMarketplaceSummary();
-  renderRevenueChart();
-  renderFocus();
-  renderStock();
   renderStockViews();
-  renderWorkplaces();
   renderAgents();
   renderAssistantChat();
   renderActions();
@@ -142,17 +136,6 @@ function renderNotifications() {
   $("#notification-alert-summary").innerHTML = [["ДРР выше лимита", alerts.drr?.length || 0], ["Низкий остаток", alerts.lowStock?.length || 0], ["Изменения конкурентов", alerts.competitors?.length || 0]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
   const alertRows = [...(alerts.drr || []).map((item) => ({ type: "ДРР", ...item })), ...(alerts.lowStock || []).map((item) => ({ type: "Остаток", ...item })), ...(alerts.competitors || []).map((item) => ({ type: "Конкурент", ...item }))];
   $("#notification-alerts").innerHTML = alertRows.length ? alertRows.slice(0, 30).map((item) => `<div class="activity-item warning"><i></i><div><strong>${escapeHtml(item.type)} · ${escapeHtml(item.name || item.sku || "событие")}</strong><p>${escapeHtml(item.detail || "Изменение зафиксировано")}</p></div><time>${formatDate(item.at)}</time></div>`).join("") : `<div class="empty-state">Активных сигналов по заданным правилам нет.</div>`;
-}
-
-function renderOverviewReport() {
-  const target = $("#overview-report-sections");
-  const brief = state.dashboard.dailyBrief;
-  if (!target || !brief) return;
-  const kpis = (brief.kpis || []).slice(0, 6).map((item) => `<div class="ad-mini"><span>${escapeHtml(item.label)}</span><strong>${item.value === null || item.value === undefined ? "нет данных" : item.unit === "%" ? `${number.format(item.value)}%` : money.format(item.value)}</strong></div>`).join("");
-  const alerts = (brief.alerts?.drr?.length || 0) + (brief.alerts?.lowStock?.length || 0) + (brief.alerts?.competitors?.length || 0);
-  const categories = (brief.categories || []).slice(0, 5).map((item) => `<div><strong>${escapeHtml(item.name)}</strong><span>${number.format(item.sales)} шт. · ${money.format(item.revenue)} · ДРР ${item.drrToSales ?? "—"}%</span></div>`).join("");
-  $("#overview-report-period").textContent = brief.periodBasis?.current || "период источника";
-  target.innerHTML = `<div class="ad-summary">${kpis}<div class="ad-mini"><span>Сигналы</span><strong>${alerts}</strong></div><div class="ad-mini"><span>P&amp;L</span><strong>${money.format(brief.pnl?.profit || 0)}</strong></div></div><div class="overview-category-list"><h3>Категории</h3>${categories || "<p>Категории не переданы источником.</p>"}</div><p class="panel-copy">${escapeHtml(brief.periodBasis?.note || "")}</p>`;
 }
 
 function renderWbMonitoring() {
@@ -318,6 +301,7 @@ function renderMarketplaceSummary() {
 function renderKpis() {
   const s = state.dashboard.summary;
   const summarySettings = state.dashboard.settings || {};
+  if ($("#summary-account-name")) $("#summary-account-name").value = state.dashboard.meta?.accountName || "Кабинет не указан источником";
   if ($("#summary-target-drr")) $("#summary-target-drr").value = summarySettings.targetDrr ?? 14;
   if ($("#summary-min-stock")) $("#summary-min-stock").value = summarySettings.minStockUnits ?? 10;
   if ($("#summary-excess-days")) $("#summary-excess-days").value = summarySettings.excessStockDays ?? 60;
@@ -329,35 +313,6 @@ function renderKpis() {
     ["Общий ДРР", s.drr === null ? "—" : `${number.format(s.drr)}%`, `<span class="trend ${s.drr > state.dashboard.settings.targetDrr ? "down" : "up"}">цель ≤ ${state.dashboard.settings.targetDrr}%</span>`, "%"]
   ];
   $("#kpi-grid").innerHTML = cards.map(([label, value, detail, icon]) => `<article class="kpi-card"><div class="kpi-top"><span class="kpi-label">${label}</span><span class="kpi-icon">${icon}</span></div><div class="kpi-value">${value}</div>${detail}</article>`).join("");
-}
-
-function renderRevenueChart() {
-  const products = [...state.dashboard.products].sort((a, b) => b.current.revenue - a.current.revenue).slice(0, 6);
-  const maximum = Math.max(...products.map((product) => Number(product.current.revenue) || 0), 1);
-  $("#revenue-chart").innerHTML = products.map((product) => `<div class="bar-row"><div class="bar-label"><strong>${escapeHtml(product.name)}</strong><span>${escapeHtml(product.sku)}</span></div><div class="bar-track"><div class="bar-fill" style="width:${Math.max(2, product.current.revenue / maximum * 100)}%"></div></div><div class="bar-value">${money.format(product.current.revenue)}</div></div>`).join("");
-}
-
-function renderFocus() {
-  const actions = state.dashboard.actions.filter((action) => action.status !== "done").slice(0, 4);
-  $("#focus-list").innerHTML = actions.length ? actions.map((action) => `<div class="focus-item"><i class="priority-mark ${action.priority}"></i><div><strong>${escapeHtml(action.title)}</strong><span>${escapeHtml(action.category)} · до ${action.dueDays} дн.</span></div><button class="mini-link" data-open-actions>Открыть</button></div>`).join("") : `<div class="empty-state">Активных задач нет</div>`;
-  $$('[data-open-actions]').forEach((button) => button.addEventListener("click", () => switchView("actions")));
-}
-
-function renderStock() {
-  const products = [...state.dashboard.products].sort((a, b) => (a.metrics.stockDays ?? 9999) - (b.metrics.stockDays ?? 9999)).slice(0, 5);
-  $("#stock-list").innerHTML = products.map((product) => {
-    const days = product.metrics.stockDays;
-    const risk = days !== null && days <= product.metrics.reorderPointDays;
-    const excess = days !== null && days >= state.dashboard.settings.maxStockDays;
-    const width = days === null ? 0 : Math.min(100, days / state.dashboard.settings.maxStockDays * 100);
-    return `<div class="stock-item"><span class="priority-mark ${risk ? "urgent" : excess ? "" : "experiment"}"></span><div><strong>${escapeHtml(product.name)}</strong><span>${number.format(product.stock)} шт. в наличии</span></div><div class="stock-days"><strong>${days === null ? "—" : `${number.format(days)} дн.`}</strong><span>${risk ? "риск дефицита" : excess ? "излишек" : "стабильно"}</span></div><div class="stock-progress"><i class="${risk ? "risk" : excess ? "excess" : ""}" style="width:${width}%"></i></div></div>`;
-  }).join("");
-}
-
-function renderWorkplaces() {
-  const target = $("#workplaces");
-  if (!target) return;
-  target.innerHTML = "";
 }
 
 async function saveSummarySettings(event) {

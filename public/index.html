@@ -65,10 +65,10 @@
 
           <section class="view active" id="view-overview">
             <div class="hero" id="hero"></div>
-            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Общая сводка</span><h2>Кабинеты и разделы отчёта</h2></div><span class="period-chip" id="overview-report-period"></span></div><div id="overview-report-sections" class="overview-report-sections"></div></article>
             <article class="panel summary-settings-panel">
-              <div class="panel-header"><div><span class="eyebrow">Настройки сводки</span><h2>Что показывать в рабочем центре</h2></div><span class="period-chip">сохраняется в кабинете</span></div>
+              <div class="panel-header"><div><span class="eyebrow">Настройки сводки</span><h2>Кабинет и показатели</h2></div><span class="period-chip">сохраняется в кабинете</span></div>
               <form id="summary-settings-form" class="inline-settings">
+                <label>Кабинет<input id="summary-account-name" type="text" readonly></label>
                 <label>Сравнение<select id="summary-period"><option value="day">Вчера</option><option value="7d" selected>7 дней</option><option value="30d">30 дней</option></select></label>
                 <label>Лимит ДРР, %<input id="summary-target-drr" type="number" min="0" max="100" step="0.5"></label>
                 <label>Мин. остаток, шт.<input id="summary-min-stock" type="number" min="0" step="1"></label>
@@ -78,33 +78,6 @@
             </article>
             <div class="kpi-grid" id="kpi-grid"></div>
             <div class="marketplace-grid" id="marketplace-grid"></div>
-            <div class="dashboard-grid">
-              <article class="panel panel-wide">
-                <div class="panel-header">
-                  <div><span class="eyebrow">Продажи</span><h2>Выручка по товарам</h2></div>
-                  <span class="period-chip" id="period-label">—</span>
-                </div>
-                <div class="bar-chart" id="revenue-chart"></div>
-              </article>
-              <article class="panel">
-                <div class="panel-header">
-                  <div><span class="eyebrow">Контроль</span><h2>Фокус сегодня</h2></div>
-                </div>
-                <div class="focus-list" id="focus-list"></div>
-              </article>
-              <article class="panel">
-                <div class="panel-header">
-                  <div><span class="eyebrow">Остатки</span><h2>Риски запаса</h2></div>
-                </div>
-                <div class="stock-list" id="stock-list"></div>
-              </article>
-              <article class="panel panel-wide">
-                <div class="panel-header">
-              <div><span class="eyebrow">Контроль</span><h2>Рабочий контур</h2></div>
-                </div>
-                <p class="panel-copy">Показатели рассчитываются по подключённым кабинетам и настройкам ниже. Система собирает факты, отмечает отклонения и готовит решения к согласованию.</p><span id="workplaces" hidden></span>
-              </article>
-            </div>
           </section>
 
           <section class="view" id="view-wb-monitoring">
@@ -396,10 +369,7 @@
                 <label>Период отчёта<select id="notification-report-period"><option value="source">Период источника</option><option value="today">Сегодня</option><option value="yesterday">Вчера</option><option value="7d">Последние 7 дней</option><option value="30d">Последние 30 дней</option><option value="90d">Последние 90 дней</option></select></label>
                 <label>Минимальный остаток, шт.<input id="notification-low-stock" type="number" min="0" step="1"></label>
                 <label>Время ежедневного отчёта<input id="notification-report-time" type="time" value="09:00"></label>
-                <label class="check-row"><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label>
-                <label class="check-row"><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label>
-                <label class="check-row"><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label>
-                <label class="check-row"><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label>
+                <div class="notification-checks"><label class="check-row"><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label><label class="check-row"><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label><label class="check-row"><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label><label class="check-row"><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label></div>
                 <fieldset class="report-sections-fieldset"><legend>Разделы отчёта</legend><label><input type="checkbox" data-report-section="summary"> Итоги</label><label><input type="checkbox" data-report-section="kpis"> KPI</label><label><input type="checkbox" data-report-section="categories"> Категории</label><label><input type="checkbox" data-report-section="advertising"> Реклама</label><label><input type="checkbox" data-report-section="stock"> Остатки</label><label><input type="checkbox" data-report-section="competitors"> Конкуренты</label><label><input type="checkbox" data-report-section="finance"> P&amp;L и ABC</label><label><input type="checkbox" data-report-section="journal"> Журнал изменений</label><label><input type="checkbox" data-report-section="recommendations"> Рекомендации</label><label><input type="checkbox" data-report-section="dataQuality"> Качество данных</label></fieldset>
                 <button class="primary-button" type="submit">Сохранить настройки отчёта</button>
               </form>
