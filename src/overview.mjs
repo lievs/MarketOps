@@ -39,7 +39,7 @@ function basketMetrics(adSpend, advertisingCarts) {
 function homeMetrics(campaigns) {
   const impressions = completeSum(campaigns.map((campaign) => campaign.impressions));
   const main = completeSum(campaigns.map((campaign) => campaign.mainPageImpressions ??
-    (Number.isFinite(campaign.homePageSharePercent) && Number.isFinite(campaign.impressions)
+    (campaign.impressions === 0 ? 0 : Number.isFinite(campaign.homePageSharePercent) && Number.isFinite(campaign.impressions)
       ? campaign.impressions * campaign.homePageSharePercent / 100 : null)));
   return { impressions, mainPageImpressions: main,
     homePageSharePercent: impressions > 0 && main !== null && main <= impressions ? main / impressions * 100 : null };
@@ -90,7 +90,7 @@ export function buildOverview(state) {
     const funnelOrders = funnel && Number.isFinite(funnel.ordersRevenue) ? {
       orders: funnel.orders, ordersRevenue: funnel.ordersRevenue, previousOrders: funnel.previousOrders
     } : {};
-    const home = homeMetrics(marketplace === "wildberries" && advertisingReady ? campaigns : []);
+    const home = homeMetrics(marketplace === "wildberries" && advertisingReady ? campaigns : adsSnapshot ? [adsSnapshot] : []);
     const metrics = finishMetrics({
       orders: productTotal("current", "orders"),
       ordersRevenue: productTotal("current", "ordersRevenue"),

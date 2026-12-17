@@ -83,11 +83,12 @@
                 <label>Макс. ДРР, %<input id="control-max-drr" type="number" min="0" max="100" step="0.5" required></label>
                 <label>Макс. цена корзины, ₽<input id="control-max-basket" type="number" min="0" step="10" required></label>
                 <label>Макс. доля главной, %<input id="control-max-home-share" type="number" min="0" max="100" step="1" required></label>
-                <label>Коды размещения на главной WB<input id="control-wb-main-placements" type="text" placeholder="Из статистики WB, через запятую"></label>
+                <label>Коды размещения на главной WB<input id="control-wb-main-placements" type="text" placeholder="Подтверждённые коды, через запятую" aria-describedby="wb-main-placement-help"></label>
                 <label>Мин. остаток, шт.<input id="control-min-stock" type="number" min="0" step="1" required></label>
                 <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1" required></label>
                 <button class="primary-button" type="submit">Сохранить лимиты</button>
               </form>
+              <p id="wb-main-placement-help" class="panel-copy">Если WB передаёт только коды размещений, укажите коды, которые относятся именно к главной, и синхронизируйте кабинет. Полученные коды видны в разделе «Реклама».</p>
             </details>
           </section>
 
@@ -261,6 +262,7 @@
               <p class="panel-copy">Отчёт объединяет все активные подключения. Строки без рекламных данных помечаются как «нет источника», а не заменяются оценками.</p>
             </article>
             <div class="ad-summary" id="ad-summary"></div>
+            <div class="panel-copy" id="wb-main-page-diagnostics" hidden></div>
             <div class="table-card">
               <div class="table-scroll"><table><thead><tr><th>Кампания</th><th>Статус</th><th>Расход</th><th>CTR</th><th>Конверсия</th><th>CPO</th><th>ДРР</th><th>Цена корзины</th><th>Доля главной</th><th>ROAS</th></tr></thead><tbody id="ads-table"></tbody></table></div>
             </div>

@@ -19,7 +19,7 @@ test("сводка сохраняет последний подтверждён�
       capabilityStatus: { products: { state: "ok" }, orders: { state: "ok", updatedAt: date },
         advertising: { state: "ok", overviewComplete: true, updatedAt: date } } }];
     state.products = [{ sku: "SKU", accountId: "wb", current: { orders: 5, ordersRevenue: 500, revenue: 300 } }];
-    state.campaigns = [{ id: "1", accountId: "wb", spend: 30, carts: 3 }];
+    state.campaigns = [{ id: "1", accountId: "wb", spend: 30, carts: 3, impressions: 120, mainPageImpressions: 30 }];
     await store.replace(state);
     await store.replaceConnectionData("wb", {
       products: [], campaigns: [{ id: "1", accountId: "wb", spend: null }],
@@ -34,6 +34,7 @@ test("сводка сохраняет последний подтверждён�
     assert.equal(totals.orders, 5);
     assert.equal(totals.ordersRevenue, 500);
     assert.equal(totals.adSpend, 30);
+    assert.equal(totals.homePageSharePercent, 25);
     assert.equal(totals.drr, null);
   } finally {
     await rm(directory, { recursive: true, force: true });
