@@ -71,3 +71,9 @@ export async function sendTelegramAlert(credentials, text) {
     disable_web_page_preview: true
   });
 }
+
+export async function sendTelegramText(credentials, text) {
+  return telegramRequest(credentials.token, "sendMessage", {
+    chat_id: credentials.chatId, text, disable_web_page_preview: true
+  });
+}

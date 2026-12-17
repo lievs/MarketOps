@@ -12,7 +12,9 @@ import { CredentialVault } from "./vault.mjs";
 import { fetchWildberriesFinanceReport, marketplaceLabel, syncMarketplaceData, testMarketplaceConnection } from "./marketplaces.mjs";
 import { buildIntelligence, enrichAgents, ROLE_PERMISSIONS, userCan } from "./intelligence.mjs";
 import { executeAction, previewExecution, rollbackExecution } from "./executor.mjs";
-import { formatDailyBrief, sendTelegramAlert, sendTelegramBrief, testTelegram } from "./notifier.mjs";
+import { formatDailyBrief, sendTelegramBrief, sendTelegramText, testTelegram } from "./notifier.mjs";
+import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, importMonitoringFacts } from "./monitoring.mjs";
+import { acknowledgeTelegramPage, formatMonitoringDaily, nextTelegramJob } from "./telegram-delivery.mjs";
 import { calculateOpportunityScenario } from "./market-intelligence.mjs";
 import { importMarketRows } from "./market-importer.mjs";
 import { analyzeAgentWithAI, askMarketplaceAssistant, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
@@ -60,6 +62,10 @@ function dashboardPayload() {
   const currentState = store.get();
   const analysis = analyzeState(currentState);
   const intelligence = buildIntelligence(currentState, analysis);
+  const monitoring = buildMonitoringReport(currentState);
+  const monitoringAlerts = buildMonitoringAlerts(currentState, analysis);
+  const products = new Map(analysis.products.map((item) => [JSON.stringify([item.accountId, item.sku]), item]));
+  const accounts = new Map((currentState.connections || []).map((account) => [account.id, account]));
   const operations = buildOperationsView(currentState, analysis);
   const agents = enrichAgents(buildAgentView(currentState, analysis), { analysis, ...intelligence });
   const activeUser = (currentState.users || []).find((user) => user.id === currentState.activeUserId) || currentState.users?.[0] || null;
@@ -76,10 +82,12 @@ function dashboardPayload() {
     ...analysis,
     ...intelligence,
     overview: buildOverview(currentState),
+    monitoring, monitoringAlerts,
+    monitoringPreview: formatMonitoringDaily(monitoring, monitoringAlerts, currentState.notifications),
     operations,
     decisionMode: "advisory",
     decisionModeLabel: "Только анализ и рекомендации; решения подтверждает пользователь",
-    connections: currentState.connections || [],
+    connections: (currentState.connections || []).map(({ monitoringDays, monitoringCampaigns, advertisingScan, ...item }) => item),
     agents,
     automation: currentState.automation,
     activity: (currentState.activity || []).slice(0, 50),
@@ -88,7 +96,10 @@ function dashboardPayload() {
     economics: currentState.economics,
     executionPolicy: currentState.executionPolicy,
     executions: (currentState.executions || []).slice(0, 50),
-    changeJournal: (currentState.changeJournal || []).slice(0, 100),
+    changeJournal: (currentState.changeJournal || []).slice(0, 100).map((entry) => ({
+      ...entry, result: analyzeJournalEntry(accounts.get(entry.connectionId), entry,
+        products.get(JSON.stringify([entry.connectionId, entry.entityId])))
+    })),
     competitorTrackers: (currentState.competitorTrackers || []).slice(0, 200),
     workItems: (currentState.workItems || []).slice(0, 100),
     stockPlanning: {
@@ -98,7 +109,7 @@ function dashboardPayload() {
       rows: (currentState.stockPlanning?.rows || []).slice(0, 5000),
       rowCount: currentState.stockPlanning?.rowCount || currentState.stockPlanning?.rows?.length || 0
     },
-    notifications: currentState.notifications,
+    notifications: { ...currentState.notifications, deliveryJob: undefined, deliveredAlertKeys: undefined },
     integrations: {
       telegram: {
         connected: Boolean(currentState.notifications?.telegramEnabled),
@@ -131,76 +142,62 @@ function requirePermission(response, permission) {
   return false;
 }
 
-function moscowDateKey(date = new Date()) {
-  return new Intl.DateTimeFormat("en-CA", { timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit" }).format(date);
-}
-
-function moscowTime(date = new Date()) {
-  return new Intl.DateTimeFormat("ru-RU", { timeZone: "Europe/Moscow", hour: "2-digit", minute: "2-digit", hour12: false }).format(date);
-}
-
-function dailyReportDue(notifications, now = new Date()) {
-  if (!notifications?.dailyReportEnabled) return false;
-  const target = /^\d{2}:\d{2}$/.test(notifications.dailyReportTime || "") ? notifications.dailyReportTime : "09:00";
-  const alreadySentToday = notifications.lastDailySentAt && moscowDateKey(new Date(notifications.lastDailySentAt)) === moscowDateKey(now);
-  return !alreadySentToday && moscowTime(now) >= target;
-}
-
 function competitorMarketplace(url) {
   try {
-    const host = new URL(url).hostname.toLowerCase();
-    if (host.endsWith("wildberries.ru")) return "wildberries";
-    if (host.endsWith("ozon.ru")) return "ozon";
+    const parsed = new URL(url);
+    if (parsed.protocol !== "https:" || parsed.username || parsed.password) return null;
+    if (/(^|\.)wildberries\.ru$/.test(parsed.hostname)) return "wildberries";
+    if (/(^|\.)ozon\.ru$/.test(parsed.hostname)) return "ozon";
   } catch {}
   return null;
 }
 
-function extractPublicPrice(html) {
-  const patterns = [
-    /"price"\s*:\s*"?(\d+(?:[.,]\d{1,2})?)"?/i,
-    /"finalPrice"\s*:\s*"?(\d+(?:[.,]\d{1,2})?)"?/i,
-    /itemprop=["']price["'][^>]*content=["'](\d+(?:[.,]\d{1,2})?)["']/i,
-    /(?:цена|price)[^\d]{0,30}(\d[\d\s]*(?:[.,]\d{1,2})?)\s*(?:₽|руб)/i
-  ];
-  for (const pattern of patterns) {
-    const match = html.match(pattern);
-    if (match) {
-      const value = Number(String(match[1]).replace(/\s/g, "").replace(",", "."));
-      if (Number.isFinite(value) && value > 0 && value < 10_000_000) return Math.round(value * 100) / 100;
-    }
-  }
-  return null;
+let cycleRunning;
+let deliveryChain = Promise.resolve();
+function withDeliveryLock(task) {
+  const operation = deliveryChain.then(task);
+  deliveryChain = operation.catch(() => {});
+  return operation;
 }
 
-async function checkCompetitorTracker(tracker) {
-  const checkedAt = new Date().toISOString();
-  try {
-    const response = await fetch(tracker.url, { headers: { "User-Agent": "MarketOps/2.4 (+price-monitor)" }, signal: AbortSignal.timeout(15_000) });
-    const html = await response.text();
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const price = extractPublicPrice(html);
-    if (price === null) throw new Error("Цена не найдена в публичной странице");
-    const previousPrice = tracker.currentPrice ?? tracker.lastPrice ?? null;
-    const history = [{ at: checkedAt, price }, ...(tracker.history || [])].slice(0, 90);
-    return { currentPrice: price, previousPrice, priceChangePercent: previousPrice ? Math.round((price / previousPrice - 1) * 1000) / 10 : null, lastCheckedAt: checkedAt, status: "ok", lastError: null, history };
-  } catch (error) {
-    return { lastCheckedAt: checkedAt, status: "unavailable", lastError: error.message };
+async function nextDelivery() {
+  const current = store.get();
+  const alerts = buildMonitoringAlerts(current, analyzeState(current), { includeDemo: false });
+  const settings = current.notifications || {};
+  const cleared = new Set(alerts.cleared);
+  const before = settings.deliveredAlertKeys || [];
+  const after = before.filter((key) => !cleared.has(key));
+  if (after.length !== before.length) settings.deliveredAlertKeys = after;
+  const job = nextTelegramJob(current, alerts, new Date(), current.changeJournal);
+  if (job !== settings.deliveryJob || after.length !== before.length) {
+    await store.updateNotifications({ deliveryJob: job, deliveredAlertKeys: after });
   }
+  return job && { id: job.id, index: job.index, kind: job.kind, text: job.messages[job.index] };
 }
 
-async function checkAllCompetitors(source = "system") {
-  const trackers = store.get().competitorTrackers || [];
-  let changed = 0;
-  for (const tracker of trackers.filter((item) => item.enabled !== false)) {
-    const result = await checkCompetitorTracker(tracker);
-    const oldPrice = tracker.currentPrice;
-    await store.updateCompetitorTracker(tracker.id, result);
-    if (result.currentPrice !== undefined && result.currentPrice !== oldPrice) {
-      changed += 1;
-      await store.addActivity({ type: "market", status: result.priceChangePercent !== null && Math.abs(result.priceChangePercent) >= 3 ? "warning" : "success", title: `Изменение цены конкурента: ${tracker.name}`, detail: `${oldPrice ? `${oldPrice} ₽ → ` : ""}${result.currentPrice} ₽${result.priceChangePercent === null ? "" : ` (${result.priceChangePercent >= 0 ? "+" : ""}${result.priceChangePercent}%)`}`, source });
-    }
+async function confirmDelivery(id, index) {
+  const settings = store.get().notifications;
+  const patch = acknowledgeTelegramPage(settings, id, index);
+  if (!patch) return false;
+  await store.updateNotifications(patch);
+  if (patch.deliveryJob === null) {
+    const titles = { test: "Тестовое сообщение доставлено", daily: "Дневная сводка доставлена", alerts: "Уведомления доставлены" };
+    await store.addActivity({ type: "notification", status: "success", title: titles[settings.deliveryJob.kind], source: "telegram" });
   }
-  return { checked: trackers.filter((item) => item.enabled !== false).length, changed };
+  return true;
+}
+
+async function deliverDirect() {
+  const credentials = vault.get("integration-telegram");
+  if (process.env.TELEGRAM_BRIDGE_SECRET || !credentials || !store.get().notifications?.telegramEnabled) return;
+  return withDeliveryLock(async () => {
+    for (let page = 0; page < 12; page += 1) {
+      const pending = await nextDelivery();
+      if (!pending) break;
+      await sendTelegramText(credentials, pending.text);
+      await confirmDelivery(pending.id, pending.index);
+    }
+  });
 }
 
 async function syncConnection(connection, source = "manual") {
@@ -215,7 +212,10 @@ async function syncConnection(connection, source = "manual") {
   if (!credentials) throw new Error("Учётные данные подключения отсутствуют.");
   try {
     const verification = await testMarketplaceConnection(connection.marketplace, credentials);
-    const synced = await syncMarketplaceData(connection.marketplace, credentials, connection, store.get().products);
+    const current = store.get();
+    const synced = await syncMarketplaceData(connection.marketplace, credentials, {
+      ...connection, mainPlacements: current.settings?.wbMainPlacements
+    }, current.products);
     await store.replaceConnectionData(connection.id, synced);
     const unavailable = Object.values(synced.capabilityStatus || {}).filter((item) => item.state !== "ok").length;
     await store.updateConnection(connection.id, {
@@ -236,6 +236,13 @@ async function syncConnection(connection, source = "manual") {
 }
 
 async function runSystemCycle(source = "manual", forceSync = true) {
+  if (!cycleRunning) {
+    cycleRunning = performSystemCycle(source, forceSync).finally(() => { cycleRunning = null; });
+  }
+  return cycleRunning;
+}
+
+async function performSystemCycle(source, forceSync) {
   const currentState = store.get();
   const now = Date.now();
   const automation = currentState.automation;
@@ -248,13 +255,12 @@ async function runSystemCycle(source = "manual", forceSync = true) {
     }
   }
   if (syncDue && (store.get().competitorTrackers || []).some((item) => item.enabled !== false)) {
-    try { await checkAllCompetitors(source); } catch (error) { errors.push(`Конкуренты: ${error.message}`); }
+    try { await refreshCompetitors(store.get(), store); } catch (error) { errors.push(`Конкуренты: ${error.message}`); }
   }
   if (agentsDue) {
     await store.runEnabledAgents();
     await store.addActivity({ type: "agents", status: "success", title: "Цифровая команда завершила анализ", detail: `${store.get().agents.filter((agent) => agent.enabled).length} агентов обновили заключения`, source });
   }
-  const competitorAlerts = await refreshCompetitors(store.get(), store);
   await store.recordDailySnapshot(buildDailySnapshot(store.get(), analyzeState(store.get())));
   const completedAt = new Date().toISOString();
   const nextBase = Math.min(automation.syncIntervalMinutes, automation.agentIntervalMinutes);
@@ -264,43 +270,9 @@ async function runSystemCycle(source = "manual", forceSync = true) {
     ...(agentsDue ? { lastAgentCycleAt: completedAt } : {}),
     nextCycleAt: new Date(Date.now() + nextBase * 60000).toISOString()
   });
-  const notificationState = store.get();
-  const telegram = vault.get("integration-telegram");
-  if (telegram && notificationState.notifications?.telegramEnabled && competitorAlerts.length) {
-    try {
-      const lines = competitorAlerts.slice(0, 10).map((item) => `• ${item.name}: ${item.reasons.join("; ")}`).join("\n");
-      await sendTelegramAlert(telegram, `Изменения у конкурентов\n${lines}`);
-    } catch (error) {
-      await store.addActivity({ type: "notification", status: "error", title: "Не удалось отправить уведомление о конкурентах", detail: error.message, source });
-    }
-  }
-  const shouldNotifyUrgent = notificationState.notifications?.telegramEnabled && notificationState.notifications?.notifyUrgent && errors.length === 0;
-  const brief = telegram ? dashboardPayload().dailyBrief : null;
-  let dailySent = false;
-  if (telegram && notificationState.notifications?.telegramEnabled && dailyReportDue(notificationState.notifications)) {
-    try {
-      await sendTelegramBrief(telegram, brief, notificationState.notifications);
-      const sentAt = new Date().toISOString();
-      await store.updateNotifications({ lastSentAt: sentAt, lastDailySentAt: sentAt });
-      await store.addReport({ id: randomUUID(), generatedAt: brief.generatedAt, channel: "telegram-scheduled", title: brief.title });
-      await store.addActivity({ type: "notification", status: "success", title: "Плановый отчёт отправлен в Telegram", detail: `${brief.title} · ${notificationState.notifications.dailyReportTime} МСК`, source });
-      dailySent = true;
-    } catch (error) {
-      await store.addActivity({ type: "notification", status: "error", title: "Плановый Telegram-отчёт не доставлен", detail: error.message, source });
-    }
-  }
-  const lastUrgentSent = notificationState.notifications?.lastUrgentSentAt ? new Date(notificationState.notifications.lastUrgentSentAt).getTime() : 0;
-  if (!dailySent && telegram && shouldNotifyUrgent && Date.now() - lastUrgentSent >= 4 * 3600000) {
-    if (brief.decisions.length) {
-      try {
-        await sendTelegramBrief(telegram, brief, notificationState.notifications);
-        const sentAt = new Date().toISOString();
-        await store.updateNotifications({ lastSentAt: sentAt, lastUrgentSentAt: sentAt });
-        await store.addActivity({ type: "notification", status: "success", title: "Срочное уведомление отправлено в Telegram", detail: brief.title, source });
-      } catch (error) {
-        await store.addActivity({ type: "notification", status: "error", title: "Telegram недоступен", detail: error.message, source });
-      }
-    }
+  try { await deliverDirect(); }
+  catch (error) {
+    await store.addActivity({ type: "notification", status: "error", title: "Telegram недоступен", detail: error.message, source });
   }
   return { errors };
 }
@@ -420,7 +392,57 @@ async function handleApi(request, response, pathname) {
     const fingerprint = createHash("sha256").update(text).digest("hex");
     return sendJson(response, 200, { title: brief.title, generatedAt: brief.generatedAt, fingerprint, text });
   }
+  if (request.method === "POST" && ["/api/telegram/outbox/next", "/api/telegram/outbox/ack"].includes(pathname)) {
+    if (!process.env.TELEGRAM_BRIDGE_SECRET) return sendJson(response, 503, { error: "Telegram bridge не настроен." });
+    if (!bridgeSecretMatches(request)) return sendJson(response, 401, { error: "Недействительный bridge secret." });
+    if (pathname.endsWith("/next")) return sendJson(response, 200, { page: await withDeliveryLock(nextDelivery) });
+    const body = await readJson(request);
+    if (typeof body.id !== "string" || !Number.isSafeInteger(body.index) || body.index < 0) {
+      return sendJson(response, 400, { error: "Некорректное подтверждение доставки." });
+    }
+    const accepted = await withDeliveryLock(() => confirmDelivery(body.id, body.index));
+    return sendJson(response, 200, { accepted });
+  }
+  if (request.method === "GET" && pathname === "/api/telegram/test") {
+    if (!requirePermission(response, "manage_settings")) return;
+    return sendJson(response, 200, { test: store.get().notifications.testRequest || null });
+  }
+  if (request.method === "POST" && pathname === "/api/telegram/test") {
+    if (!requirePermission(response, "manage_settings")) return;
+    if (process.env.TELEGRAM_BRIDGE_SECRET) {
+      const test = await withDeliveryLock(async () => {
+        const previous = store.get().notifications.testRequest;
+        if (previous?.status === "queued") return previous;
+        const queued = { id: randomUUID(), status: "queued", requestedAt: new Date().toISOString() };
+        await store.updateNotifications({ testRequest: queued });
+        return queued;
+      });
+      return sendJson(response, 202, { test });
+    }
+    const credentials = vault.get("integration-telegram");
+    if (!credentials || !store.get().notifications?.telegramEnabled) return sendJson(response, 409, { error: "Сначала подключите Telegram." });
+    try {
+      const test = await withDeliveryLock(async () => {
+        await sendTelegramText(credentials, "MarketOps · тестовое сообщение. Telegram-уведомления работают.");
+        const sent = { status: "sent", deliveredAt: new Date().toISOString() };
+        await store.updateNotifications({ testRequest: sent });
+        await store.addActivity({ type: "notification", status: "success", title: "Тестовое сообщение доставлено", source: "telegram" });
+        return sent;
+      });
+      return sendJson(response, 200, { test });
+    } catch (error) { return sendJson(response, 502, { error: error.message }); }
+  }
   if (request.method === "GET" && pathname === "/api/dashboard") {
+    return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "POST" && pathname === "/api/monitoring/facts") {
+    if (!requirePermission(response, "manage_connections")) return;
+    const { accountId, rows } = await readJson(request);
+    let saved;
+    try { saved = await store.updateMonitoringFacts(accountId, (account, products) => importMonitoringFacts(account, products, rows)); }
+    catch (error) { return sendJson(response, 400, { error: error.message }); }
+    if (!saved) return sendJson(response, 404, { error: "Кабинет не найден." });
+    await store.addActivity({ type: "finance", status: "success", title: "Загружены дневные факты", detail: `Строк: ${rows.length}`, connectionId: accountId });
     return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "POST" && pathname === "/api/assistant/chat") {
@@ -793,6 +815,11 @@ async function handleApi(request, response, pathname) {
     for (const [key, [minimum, maximum]] of Object.entries(ranges)) {
       if (Number.isFinite(Number(body[key]))) patch[key] = Math.min(maximum, Math.max(minimum, Number(body[key])));
     }
+    if (typeof body.wbMainPlacements === "string") {
+      const placements = [...new Set(body.wbMainPlacements.split(",").map((value) => value.trim()).filter(Boolean))].sort();
+      if (placements.length > 20 || placements.some((value) => value.length > 60)) return sendJson(response, 400, { error: "Укажите до 20 обозначений размещения WB." });
+      patch.wbMainPlacements = placements;
+    }
     await store.updateSettings(patch);
     await store.addActivity({ type: "system", status: "success", title: "Лимиты контролёра обновлены", detail: `ДРР ≤ ${store.get().settings.targetDrr}%; цена корзины ≤ ${store.get().settings.maxBasketPrice} ₽; доля главной ≤ ${store.get().settings.maxHomePageSharePercent}%; минимальный остаток ${store.get().settings.minStockUnits} шт.` });
     return sendJson(response, 200, dashboardPayload());
@@ -804,15 +831,37 @@ async function handleApi(request, response, pathname) {
     const requestedSections = Array.isArray(body.reportSections) ? body.reportSections.filter((item) => allowedSections.has(item)) : null;
     const patch = {};
     if (typeof body.dailyReportEnabled === "boolean") patch.dailyReportEnabled = body.dailyReportEnabled;
-    if (/^\d{2}:\d{2}$/.test(String(body.dailyReportTime || ""))) patch.dailyReportTime = String(body.dailyReportTime);
+    if (/^(?:[01]\d|2[0-3]):[0-5]\d$/.test(String(body.dailyReportTime || ""))) patch.dailyReportTime = String(body.dailyReportTime);
     if (new Set(["source", "today", "yesterday", "7d", "30d", "90d"]).has(body.reportPeriod)) patch.reportPeriod = body.reportPeriod;
     if (requestedSections) patch.reportSections = requestedSections.length ? requestedSections : ["summary"];
     if (Number.isFinite(Number(body.lowStockThreshold))) patch.lowStockThreshold = Math.max(0, Math.min(1000000, Number(body.lowStockThreshold)));
-    for (const key of ["notifyUrgent", "notifyDrrExceeded", "notifyLowStock", "notifyCompetitorPrices"]) if (typeof body[key] === "boolean") patch[key] = body[key];
+    for (const key of ["notifyUrgent", "notifyDrrExceeded", "notifyBasketPrice", "notifyHomeShare", "notifyLowStock", "notifyCompetitorPrices"]) {
+      if (typeof body[key] === "boolean") patch[key] = body[key];
+    }
     if (!Object.keys(patch).length) return sendJson(response, 400, { error: "Нет допустимых настроек уведомлений." });
     await store.updateNotifications(patch);
     await store.addActivity({ type: "notification", status: "success", title: "Настройки Telegram-отчёта обновлены", detail: `Период: ${store.get().notifications.reportPeriod}; разделов: ${store.get().notifications.reportSections.length}.` });
     return sendJson(response, 200, dashboardPayload());
+  }
+  if (request.method === "PATCH" && pathname === "/api/notifications/stock-threshold") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const { accountId, sku, minimum } = await readJson(request);
+    await withDeliveryLock(async () => {
+      const current = store.get();
+      if (!current.products.some((item) => item.accountId === accountId && item.sku === sku)) {
+        return sendJson(response, 404, { error: "Артикул не найден в выбранном кабинете." });
+      }
+      if (minimum !== null && (!Number.isSafeInteger(minimum) || minimum < 0 || minimum > 1000000)) {
+        return sendJson(response, 400, { error: "Укажите целый минимум от 0 до 1 000 000 шт." });
+      }
+      const stockThresholds = { ...current.notifications.stockThresholds };
+      const key = JSON.stringify([accountId, sku]);
+      if (minimum === null) delete stockThresholds[key];
+      else stockThresholds[key] = minimum;
+      await store.updateNotifications({ stockThresholds });
+      return sendJson(response, 200, dashboardPayload());
+    });
+    return;
   }
   if (request.method === "POST" && pathname === "/api/integrations/openai") {
     if (!requirePermission(response, "manage_settings")) return;
@@ -875,8 +924,8 @@ async function handleApi(request, response, pathname) {
   }
   if (request.method === "POST" && pathname === "/api/competitors/check") {
     if (!requirePermission(response, "execute")) return;
-    const result = await checkAllCompetitors("manual");
-    return sendJson(response, 200, { ...dashboardPayload(), competitorCheck: result });
+    const alerts = await refreshCompetitors(store.get(), store, { force: true });
+    return sendJson(response, 200, { ...dashboardPayload(), competitorCheck: { changed: alerts.length } });
   }
   if (request.method === "DELETE" && pathname.startsWith("/api/competitors/")) {
     if (!requirePermission(response, "manage_settings")) return;

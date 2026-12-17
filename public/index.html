@@ -83,6 +83,7 @@
                 <label>Макс. ДРР, %<input id="control-max-drr" type="number" min="0" max="100" step="0.5" required></label>
                 <label>Макс. цена корзины, ₽<input id="control-max-basket" type="number" min="0" step="10" required></label>
                 <label>Макс. доля главной, %<input id="control-max-home-share" type="number" min="0" max="100" step="1" required></label>
+                <label>Коды размещения на главной WB<input id="control-wb-main-placements" type="text" placeholder="Из статистики WB, через запятую"></label>
                 <label>Мин. остаток, шт.<input id="control-min-stock" type="number" min="0" step="1" required></label>
                 <label>Излишек от, дней<input id="control-excess-days" type="number" min="1" step="1" required></label>
                 <button class="primary-button" type="submit">Сохранить лимиты</button>
@@ -366,7 +367,7 @@
 
           <section class="view" id="view-journal">
             <div class="section-intro"><div><span class="eyebrow">Аудит действий</span><h2>Журнал работы</h2><p>Все синхронизации, изменения ставок, цен, карточек и рекламных кампаний собраны в одном месте.</p></div></div>
-            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Анализ результата</span><h2>Что изменилось после операций</h2></div><span class="period-chip">по доступным снимкам</span></div><div id="journal-analysis" class="ad-summary"></div><p class="panel-copy">Система связывает изменение с ближайшим следующим снимком кабинета. Если площадка не передала метрику после изменения, результат отмечается как «недостаточно данных», а не как успешный.</p></article>
+            <article class="panel panel-wide"><div class="panel-header"><div><h2>Динамика до и после изменения</h2></div></div><div id="journal-analysis" class="ad-summary"></div><p class="panel-copy">Сравниваются завершённые дни до и после обнаружения изменения. На показатель могли повлиять и другие события.</p></article>
             <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">События системы</span><h2>Последние 50 событий</h2></div><span class="period-chip">только чтение</span></div><div class="activity-list" id="activity-list"></div></article>
             <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Изменения API</span><h2>Было → стало</h2></div><span class="period-chip">снимки кабинета</span></div><div class="execution-list" id="journal-change-list"></div></article>
           </section>
@@ -381,6 +382,8 @@
                     <legend>Автоматические уведомления</legend>
                     <label><input id="notification-daily-enabled" type="checkbox"> Ежедневный отчёт</label>
                     <label><input id="notification-drr-enabled" type="checkbox"> ДРР выше лимита по товару</label>
+                    <label><input id="notification-basket-enabled" type="checkbox"> Цена корзины выше лимита</label>
+                    <label><input id="notification-home-enabled" type="checkbox"> Доля главной выше лимита</label>
                     <label><input id="notification-stock-enabled" type="checkbox"> Остаток ниже лимита</label>
                     <label><input id="notification-competitor-enabled" type="checkbox"> Изменения цен конкурентов</label>
                   </fieldset>
@@ -399,7 +402,7 @@
                   </fieldset>
                 </div>
                 <div class="notification-schedule settings-form">
-                  <label class="form-field">Период отчёта
+                  <label class="form-field">Период обзорной выгрузки
                     <select id="notification-report-period">
                       <option value="source">Период источника</option>
                       <option value="today">Сегодня</option>
@@ -414,11 +417,37 @@
                   <button class="primary-button" type="submit">Сохранить настройки отчёта</button>
                 </div>
               </form>
-              <p class="panel-copy">«Без сопоставимой базы» означает, что источник не передал предыдущий период или дневные срезы. Значение не подставляется искусственно.</p>
+              <p class="panel-copy">Дневная Telegram-сводка сравнивает два завершённых дня по Москве. «Без базы» означает, что предыдущее значение отсутствует или равно нулю.</p>
+              <details class="notification-preview">
+                <summary>Предпросмотр дневной сводки</summary>
+                <pre id="notification-preview-text"></pre>
+              </details>
+              <div class="form-buttons telegram-test">
+                <button class="secondary-button" id="telegram-test" type="button">Тестовая отправка в Telegram</button>
+                <span class="panel-copy" id="telegram-test-status" role="status"></span>
+              </div>
+              <details class="notification-preview">
+                <summary>Загрузить подтверждённые дневные данные</summary>
+                <p class="panel-copy">CSV с колонками «дата» (ГГГГ-ММ-ДД), «артикул» и доступными показателями: «продажи шт», «продажи руб», «маржа руб», «корзины», «заказы шт», «заказы руб», «реклама руб».</p>
+                <form class="inline-settings" id="monitoring-import-form">
+                  <label>Кабинет<select id="monitoring-import-account" required></select></label>
+                  <label>Файл CSV<input id="monitoring-import-file" type="file" accept=".csv,text/csv" required></label>
+                  <button class="secondary-button" type="submit">Загрузить факты</button>
+                </form>
+              </details>
+              <details class="notification-preview">
+                <summary>Минимальный остаток для отдельного артикула</summary>
+                <form class="inline-settings" id="monitoring-stock-form">
+                  <label>Артикул<select id="monitoring-stock-product" required></select></label>
+                  <label>Минимум, шт.<input id="monitoring-stock-quantity" type="number" min="0" max="1000000" step="1" placeholder="Общий лимит"></label>
+                  <button class="secondary-button" type="submit">Сохранить порог</button>
+                </form>
+                <p class="panel-copy">Пустое поле возвращает общий лимит для выбранного артикула.</p>
+              </details>
             </article>
             <div id="notification-settings" class="system-grid"></div>
             <div class="ad-summary" id="notification-alert-summary"></div>
-            <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Текущие сигналы</span><h2>ДРР, остатки и конкуренты</h2></div></div><div id="notification-alerts" class="activity-list"></div></article>
+            <article class="panel panel-wide"><div class="panel-header"><div><h2>Отклонения по рекламе, остаткам и конкурентам</h2></div></div><div id="notification-alerts" class="activity-list"></div></article>
             <div class="table-card"><div class="activity-list" id="notifications-list"></div></div>
           </section>
 

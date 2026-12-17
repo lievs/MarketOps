@@ -7,7 +7,6 @@ on:
 
 permissions:
   contents: read
-  actions: write
 
 concurrency:
   group: telegram-report-bridge
@@ -16,69 +15,13 @@ concurrency:
 jobs:
   send-report:
     runs-on: ubuntu-latest
-    timeout-minutes: 2
+    timeout-minutes: 5
     steps:
-      - name: Fetch report and send only changes
+      - uses: actions/checkout@v4
+      - name: Deliver pending reports and alerts
         env:
           MARKETOPS_URL: ${{ secrets.MARKETOPS_URL }}
-          BRIDGE_SECRET: ${{ secrets.MARKETOPS_BRIDGE_SECRET }}
-          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
-          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-          GH_TOKEN: ${{ github.token }}
-          REPOSITORY: ${{ github.repository }}
-        shell: bash
-        run: |
-          set -euo pipefail
-
-          : "${MARKETOPS_URL:?Secret MARKETOPS_URL is not configured}"
-          : "${BRIDGE_SECRET:?Secret MARKETOPS_BRIDGE_SECRET is not configured}"
-          : "${BOT_TOKEN:?Secret TELEGRAM_BOT_TOKEN is not configured}"
-          : "${CHAT_ID:?Secret TELEGRAM_CHAT_ID is not configured}"
-
-          report_file="${RUNNER_TEMP}/telegram-report.json"
-          message_file="${RUNNER_TEMP}/telegram-message.json"
-
-          curl --fail-with-body --silent --show-error \
-            --connect-timeout 15 --max-time 30 \
-            -H "x-marketops-bridge-secret: ${BRIDGE_SECRET}" \
-            "${MARKETOPS_URL%/}/api/telegram/brief" > "${report_file}"
-
-          fingerprint="$(node -e '
-            const fs = require("node:fs");
-            const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            if (!report.fingerprint || !report.text) throw new Error("The report is incomplete");
-            process.stdout.write(report.fingerprint);
-          ' "${report_file}")"
-
-          previous="$(gh variable get TELEGRAM_LAST_FINGERPRINT --repo "${REPOSITORY}" 2>/dev/null || true)"
-          if [[ "${fingerprint}" == "${previous}" ]]; then
-            echo "Telegram report is unchanged"
-            exit 0
-          fi
-
-          CHAT_ID="${CHAT_ID}" node -e '
-            const fs = require("node:fs");
-            const report = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            fs.writeFileSync(process.argv[2], JSON.stringify({
-              chat_id: process.env.CHAT_ID,
-              text: report.text,
-              disable_web_page_preview: true
-            }));
-          ' "${report_file}" "${message_file}"
-
-          curl --fail-with-body --silent --show-error \
-            --connect-timeout 15 --max-time 30 \
-            -H "Content-Type: application/json" \
-            --data-binary "@${message_file}" \
-            "https://api.telegram.org/bot${BOT_TOKEN}/sendMessage" > "${RUNNER_TEMP}/telegram-response.json"
-
-          node -e '
-            const fs = require("node:fs");
-            const response = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
-            if (!response.ok) throw new Error(response.description || "Telegram rejected the message");
-          ' "${RUNNER_TEMP}/telegram-response.json"
-
-          gh variable set TELEGRAM_LAST_FINGERPRINT \
-            --repo "${REPOSITORY}" \
-            --body "${fingerprint}"
-          echo "Telegram report sent and fingerprint saved"
+          MARKETOPS_BRIDGE_SECRET: ${{ secrets.MARKETOPS_BRIDGE_SECRET }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: node telegram-bridge/index.mjs --once

@@ -1,0 +1,160 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { analyzeState } from "../src/analytics.mjs";
+import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, campaignDay, closedDays, importMonitoringFacts, promotionFacts } from "../src/monitoring.mjs";
+import { acknowledgeTelegramPage, dailyReportDue, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
+import { compareCompetitor } from "../src/competitor-monitor.mjs";
+import { syncMarketplaceData } from "../src/marketplaces.mjs";
+
+const now = new Date("2026-12-16T22:30:00Z");
+const [day, prior] = closedDays(now);
+const account = (id, monitoringDays = {}) => ({
+  id, label: id, enabled: true, dataMode: "api", monitoringDays,
+  capabilityStatus: { advertising: { state: "ok" }, stocks: { state: "ok" } }
+});
+
+test("сводка сравнивает два завершённых дня МСК, кабинеты и категории независимо", () => {
+  assert.deepEqual([day, prior], ["2026-12-16", "2026-12-15"]);
+  const rows = [
+    { orders: 4, orderRub: 400, sales: 2, saleRub: 300, carts: 10, adSpend: 30, marginRub: 30 },
+    { orders: 2, orderRub: 250, sales: 1, saleRub: 150, carts: 0, adSpend: 30, marginRub: -15 }
+  ];
+  const state = {
+    connections: [account("WB 1", {
+      [day]: { manual: { byProduct: { SKU: rows[0] } } },
+      [prior]: { manual: { byProduct: { SKU: rows[1] } } }
+    }), account("WB 2"), { id: "demo", enabled: true, dataMode: "demo" }],
+    products: ["WB 1", "WB 2"].map((accountId) => ({ accountId, sku: "SKU", category: "Одежда" }))
+  };
+  const report = buildMonitoringReport(state, now);
+  const find = (metrics, key) => metrics.find((item) => item.key === key);
+  assert.equal(report.accounts.length, 2);
+  const first = report.accounts[0];
+  assert.equal(find(first.metrics, "orders").change, 100);
+  assert.equal(find(first.metrics, "drrSales").delta, -10);
+  assert.equal(find(first.metrics, "margin").delta, 20);
+  assert.equal(find(first.metrics, "carts").change, null);
+  assert.equal(find(first.categories[0].metrics, "orderRub").value, 400);
+  assert.equal(find(report.accounts[1].metrics, "orders").value, null);
+  assert.match(formatMonitoringDaily(report, { excess: [], advertising: [] }), /WB 1[\s\S]*Одежда[\s\S]*WB 2/);
+});
+
+test("проверяет разные лимиты РК и SKU, не выдаёт пропущенный остаток за ноль", () => {
+  const state = {
+    connections: [account("a"), account("b")],
+    settings: { targetDrr: 10, maxBasketPrice: 100, maxHomePageSharePercent: 40 },
+    notifications: { lowStockThreshold: 4, stockThresholds: { '["a","SKU"]': 0 } },
+    campaigns: [
+      { accountId: "a", id: "1", spend: 30, revenue: 100, basketPrice: 180, homePageSharePercent: 55 },
+      { accountId: "b", id: "1", spend: null, revenue: 100, basketPrice: null, homePageSharePercent: 0 }
+    ],
+    products: [
+      { accountId: "a", sku: "SKU", stockObserved: true, stock: 0 },
+      { accountId: "b", sku: "SKU", stockObserved: true, stock: 0 },
+      { accountId: "a", sku: "unknown", stockObserved: false, stock: 0 },
+      { accountId: "a", sku: "lots", stockObserved: true, stock: 90, stockSales30d: 30 }
+    ]
+  };
+  const alerts = buildMonitoringAlerts(state, analyzeState(state));
+  assert.deepEqual(alerts.advertising.map((item) => item.type), ["drr", "basket", "home-share"]);
+  assert.deepEqual(alerts.lowStock.map((item) => item.accountId), ["b"]);
+  assert.equal(alerts.excess[0].coverageDays, 90);
+});
+
+test("реклама разделяет прямые расходы и атрибуцию, рекомендации не означают главную", () => {
+  const rollup = promotionFacts([
+    { advertId: 18, date: day, nmId: 3, placement: "recommendations", conversionType: "direct", currency: "RUB", sum: 20, views: 100, atbs: 2, sumPrice: 70 },
+    { advertId: 18, date: day, nmId: 4, placement: "recommendations", conversionType: "associated", currency: "RUB", sum: 20, views: 100, atbs: 3, sumPrice: 30 }
+  ], [18, 19], [day, prior]);
+  assert.equal(rollup["18"].basketPrice, 4);
+  assert.equal(rollup["18"].homePageSharePercent, null);
+  assert.equal(rollup["18"].revenue, 100);
+  assert.equal(campaignDay([rollup["18"]], day).byProduct["3"].adSpend, 20);
+  assert.equal(campaignDay([rollup["18"], rollup["19"]], day), null);
+  assert.equal(campaignDay([rollup["18"]], prior), null);
+});
+
+test("WB обходит все страницы РК и продолжает со второго пакета после 429", async (t) => {
+  const [current, previous] = closedDays();
+  const batchRequests = [];
+  const row = (id) => ({ advertId: id, status: 9, nms: [{ nmId: 3, bids_kopecks: { search: 3000 } }] });
+  t.mock.method(globalThis, "fetch", async (value) => {
+    const url = new URL(value);
+    if (url.pathname.endsWith("/adverts")) return Response.json(url.searchParams.has("next")
+      ? { adverts: [row(51)] }
+      : { adverts: Array.from({ length: 50 }, (_, index) => row(index + 1)), next: "tail" });
+    if (url.pathname.endsWith("/fullstats")) {
+      const ids = url.searchParams.get("advertIds").split(",");
+      batchRequests.push(ids.length);
+      if (batchRequests.length === 2) return Response.json({ message: "too many requests" }, { status: 429 });
+      return Response.json({ rows: ids.flatMap((advertId) => [current, previous].map((date) =>
+        ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
+    }
+    if (url.pathname.endsWith("/products")) {
+      const stats = (day) => ({ period: { start: day, end: day }, orderCount: 3, orderSum: 150, cartCount: 6 });
+      return Response.json({ data: { products: [{ product: { nmId: 3, subjectName: "Куртки" },
+        statistic: { selected: stats(current), past: stats(previous) } }] } });
+    }
+    if (url.pathname.includes("/cards/list")) return Response.json({ cards: [{ nmID: 3, vendorCode: "SKU", title: "Куртка" }] });
+    if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10 }] });
+    if (url.pathname.endsWith("/sales")) return Response.json([{ nmId: 3, date: current, saleID: "S1", finishedPrice: 70 }]);
+    if (url.pathname.endsWith("/orders")) return Response.json([]);
+    if (url.pathname.endsWith("/goods/filter")) return Response.json({ data: { listGoods: [{ nmID: 3, sizes: [{ discountedPrice: 100 }] }] } });
+    if (url.pathname.endsWith("/feedbacks")) return Response.json({ data: { feedbacks: [] } });
+    assert.fail(`Unexpected endpoint: ${url.pathname}`);
+  });
+  const seller = account("a");
+  const first = await syncMarketplaceData("wildberries", { token: "fake" }, seller);
+  assert.equal(first.campaigns.length, 51);
+  assert.equal(first.advertisingScan.cursor, 50);
+  assert.equal(first.capabilityStatus.advertising.overviewComplete, false);
+  const resumed = await syncMarketplaceData("wildberries", { token: "fake" }, { ...seller, advertisingScan: first.advertisingScan });
+  assert.deepEqual(batchRequests, [50, 1, 1]);
+  assert.equal(resumed.capabilityStatus.advertising.overviewComplete, true);
+  assert.equal(resumed.monitoringDays[current].advertising.sum, 510);
+  assert.equal(resumed.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
+  assert.equal(resumed.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
+});
+
+test("импорт фактов ограничен кабинетом и завершённой датой, поддерживает убыток и явный ноль", () => {
+  const item = { accountId: "a", sku: "SKU", nmId: "12" };
+  const patch = importMonitoringFacts(account("a"), [item], [{ date: day, sku: "SKU", "маржа руб": "-500,5", "корзины": "0" }], now);
+  assert.equal(patch[day].manual.byProduct["12"].marginRub, -500.5);
+  assert.equal(patch[day].manual.byProduct["12"].carts, 0);
+  assert.throws(() => importMonitoringFacts(account("b"), [item], [{ date: day, sku: "SKU", carts: 0 }], now), /выбранном кабинете/);
+  assert.throws(() => importMonitoringFacts(account("a"), [item], [{ date: "2026-12-17", sku: "SKU", carts: 0 }], now), /завершённый/);
+});
+
+test("рассылка подтверждает каждую часть и не ставит повторную дневную сводку или отправленный сигнал", () => {
+  const empty = { advertising: [], lowStock: [], competitors: [], excess: [] };
+  const state = { connections: [account("a")], notifications: { dailyReportEnabled: true, dailyReportTime: "01:00" } };
+  assert.equal(dailyReportDue(state.notifications, now), true);
+  assert.equal(dailyReportDue({ ...state.notifications, dailyReportTime: "09:00" }, now), false);
+  const job = nextTelegramJob(state, empty, now);
+  assert.equal(job.kind, "daily");
+  state.notifications.deliveryJob = { ...job, messages: ["one", "two"] };
+  assert.equal(acknowledgeTelegramPage(state.notifications, job.id, 1, now), null);
+  Object.assign(state.notifications, acknowledgeTelegramPage(state.notifications, job.id, 0, now));
+  assert.equal(state.notifications.lastDailySentAt, undefined);
+  assert.equal(nextTelegramJob(state, empty, now).index, 1);
+  Object.assign(state.notifications, acknowledgeTelegramPage(state.notifications, job.id, 1, now));
+  assert.equal(nextTelegramJob(state, empty, now), null);
+  const alerts = { ...empty, lowStock: [{ key: "stock_A", type: "low-stock", name: "SKU" }] };
+  state.notifications.deliveryJob = nextTelegramJob(state, alerts, now);
+  Object.assign(state.notifications, acknowledgeTelegramPage(state.notifications, state.notifications.deliveryJob.id, 0, now));
+  assert.equal(nextTelegramJob(state, alerts, now), null);
+  const pages = telegramMessages("📈".repeat(6000));
+  assert.ok(pages.length > 1);
+  assert.ok(pages.every((text) => text.length < 4096 && text.isWellFormed()));
+});
+
+test("журнал сравнивает полные дни и цены конкурентов переживают пропущенный ответ", () => {
+  const item = { entityType: "product", entityId: "X", at: "2026-12-16T06:00:00.000Z" };
+  const result = analyzeJournalEntry(account("a", {
+    "2026-12-15": { orders: { byProduct: { X: { orders: 20 } } } },
+    "2026-12-17": { orders: { byProduct: { X: { orders: 40 } } } }
+  }), item);
+  assert.equal(result.change, 100);
+  const comparison = compareCompetitor({ observations: [{ price: 100 }, { price: null }] }, { price: 120 });
+  assert.ok(comparison.reasons.includes("цена: 100 → 120"));
+});
