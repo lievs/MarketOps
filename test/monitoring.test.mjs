@@ -268,6 +268,63 @@ test("WB повторно проверяет старую статистику �
   assert.deepEqual(statsRequests, ["1,2"]);
 });
 
+test("реклама WB после полуночи МСК обновляет дневные расходы отдельно от периода", async (t) => {
+  const now = new Date("2026-12-17T21:10:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const [current, previous] = closedDays();
+  assert.deepEqual([current, previous], ["2026-12-17", "2026-12-16"]);
+  const seller = account("wb-midnight");
+  const oldEntry = { spend: 10, placementCodes: [], dayFacts: { [previous]: { spend: 2 } } };
+  const period = { start: "2026-11-18", end: "2026-12-17" };
+  seller.advertisingScan = { ...period, placementsKey: "[]", days: [previous, shiftDay(previous, -1)],
+    entries: Object.fromEntries(Array.from({ length: 51 }, (_, i) => [String(i + 1), oldEntry])),
+    pending: true, complete: false, retryAt: Date.now() + 60_000 };
+
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (value) => {
+    const url = new URL(value);
+    if (url.pathname.endsWith("/adverts")) {
+      return Response.json({ adverts: Array.from({ length: 52 }, (_, i) => ({ advertId: i + 1, status: 9 })) });
+    }
+    if (!url.pathname.endsWith("/fullstats")) return new Response(null, { status: 404 });
+    const ids = url.searchParams.get("advertIds").split(",");
+    requests.push({ ids, start: url.searchParams.get("beginDate"), end: url.searchParams.get("endDate") });
+    if (requests.length === 1) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "60" } });
+    return Response.json({ rows: ids.filter((id) => id !== "1").map((advertId) => ({ advertId, date: current, nmId: 3, sum: 3, views: 30 })) });
+  });
+  const sync = (data) => syncMarketplaceData("wildberries", { token: "fake" },
+    data ? { ...seller, advertisingScan: data.advertisingScan } : seller);
+  const blocked = await sync();
+  assert.equal(requests.length, 0);
+  assert.equal(blocked.advertisingScan.dailyRefresh.pending, true);
+  assert.equal(blocked.monitoringDays[current].advertisingPartial, null);
+  t.mock.timers.tick(61_000);
+  const throttled = await sync(blocked);
+  assert.equal(throttled.advertisingScan.retryAt, Date.now() + 60_000);
+  assert.deepEqual(throttled.advertisingScan.dailyRefresh.checked, []);
+  const stillBlocked = await sync(throttled);
+  assert.equal(requests.length, 1);
+
+  t.mock.timers.tick(61_000);
+  const partial = await sync(stillBlocked);
+  assert.deepEqual(requests[1], requests[0]);
+  assert.equal(requests[1].ids.length, 50);
+  assert.equal(requests[1].start, previous);
+  assert.equal(requests[1].end, current);
+  assert.equal(partial.advertisingScan.start, period.start);
+  assert.equal(partial.advertisingScan.entries[1].spend, 10);
+  assert.deepEqual(partial.monitoringDays[current].advertisingPartial, { sum: 147, confirmed: 49, campaigns: 52 });
+
+  const continued = await sync(partial);
+  assert.equal(requests[2].ids.length, 1);
+  assert.equal(continued.advertisingScan.dailyRefresh.pending, false);
+  const finished = await sync(continued);
+  assert.deepEqual(requests[3], { ids: ["52"], ...period });
+  assert.equal(finished.advertisingScan.entries[1].spend, 10);
+  assert.deepEqual(finished.monitoringDays[current].advertisingPartial, { sum: 153, confirmed: 51, campaigns: 52 });
+  assert.equal(finished.monitoringDays[current].advertising, null);
+});
+
 test("MarketOps запускает bridge через GitHub Actions", async (t) => {
   const bridge = t.mock.method(globalThis, "fetch", async (url, options) => {
     assert.equal(url, "https://api.github.com/repos/lievs/MarketOps/actions/workflows/telegram-bridge.yml/dispatches");

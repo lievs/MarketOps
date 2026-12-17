@@ -575,6 +575,21 @@ async function getWbReviews(credentials) {
   return { unanswered: rows.length, recent: rows.slice(0, 20), records: rows.length, message: `${rows.length} отзывов ждут ответа` };
 }
 
+async function getWbPromotionFacts(credentials, ids, start, end, days, mainPlacements) {
+  const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
+  const body = await requestWbFullStats(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, wbHeaders(credentials));
+  const rows = Array.isArray(body) ? body : body.rows;
+  if (!Array.isArray(rows)) throw new Error("Некорректный формат рекламы WB.");
+  return promotionFacts(rows, ids, days.filter((day) => day >= start && day <= end), mainPlacements);
+}
+
+function confirmedWbAdDays(previous, incoming, days) {
+  return Object.fromEntries(days.flatMap((day) => {
+    const value = Number.isFinite(incoming?.[day]?.spend) ? incoming[day] : previous?.[day];
+    return Number.isFinite(value?.spend) ? [[day, value]] : [];
+  }));
+}
+
 async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlacements) {
   const catalog = new Map();
   const cursors = new Set();
@@ -607,44 +622,68 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const sameWindow = prior?.start === todayStart && prior.end === todayEnd;
   const refreshingPlacements = prior && (prior.placementRefreshPending || sameWindow) &&
     eligible.some((id) => needsPlacementRefresh(prior.entries?.[id]));
-  const continuing = refreshingPlacements || (prior && !prior.complete &&
-    (prior.pending || prior.cursor > 0 || prior.retryAt || sameWindow));
+  const sameDailyRefresh = prior?.dailyRefresh?.day === days[0];
+  const continuing = prior && (refreshingPlacements || (sameDailyRefresh && prior.dailyRefresh.pending) ||
+    (!prior.complete && (prior.pending || prior.cursor > 0 || prior.retryAt || sameWindow)));
   const start = continuing ? prior.start : todayStart;
   const end = continuing ? prior.end : todayEnd;
-  const reportDays = continuing ? prior.days : days;
   const now = Date.now();
-  const recheck = continuing && prior.recheckAt && prior.recheckAt <= now;
   const entries = Object.fromEntries(continuing ? eligible.filter((id) => Object.hasOwn(prior.entries || {}, id) &&
-    (!(legacy || recheck) || Number.isFinite(prior.entries[id]?.spend))).map((id) => [id, prior.entries[id]]) : []);
+    (!legacy || Number.isFinite(prior.entries[id]?.spend))).map((id) => [id, prior.entries[id]]) : []);
   const eligibleIds = new Set(eligible);
-  const rejected = new Set(continuing && !recheck ? (prior.rejected || []).filter((id) => eligibleIds.has(id)) : []);
+  const rejected = new Set(continuing ? (prior.rejected || []).filter((id) => eligibleIds.has(id)) : []);
   let rejection = rejected.size ? prior.rejection : "";
   let failure = "";
   let retryAt = previousScan?.retryAt > now ? previousScan.retryAt : null;
+  const byStatus = (a, b) => statusOrder.indexOf(Number(catalog.get(a).status)) - statusOrder.indexOf(Number(catalog.get(b).status));
+  const refreshDaily = continuing && (sameDailyRefresh || !prior.days?.includes(days[0]));
+  const dailyChecked = new Set(refreshDaily && sameDailyRefresh ? prior.dailyRefresh.checked : []);
+  const needsDailyRefresh = (id) => Number.isFinite(entries[id]?.spend) &&
+    !Number.isFinite(entries[id].dayFacts?.[days[0]]?.spend) && !dailyChecked.has(id);
+  const dailyIds = refreshDaily ? eligible.filter(needsDailyRefresh).sort(byStatus).slice(0, 50) : [];
+  const refreshDailyNow = dailyIds.length > 0 && !retryAt;
+  if (refreshDailyNow) {
+    // Read the newly closed dates independently of the older rolling period. Keep its totals intact.
+    try {
+      const parsed = await getWbPromotionFacts(credentials, dailyIds, days[1], days[0], days, mainPlacements);
+      for (const id of dailyIds) {
+        const dayFacts = confirmedWbAdDays(entries[id].dayFacts, parsed[id]?.dayFacts, days);
+        entries[id] = { ...entries[id], dayFacts };
+        dailyChecked.add(id);
+      }
+    } catch (error) {
+      failure = `Дневная реклама за ${days[0]}: ${error.message}`;
+      if (error.status === 429) retryAt = error.retryAt;
+      if (error.status === 400) for (const id of dailyIds) dailyChecked.add(id);
+    }
+  }
+  const dailyPending = refreshDaily ? eligible.filter(needsDailyRefresh).length : 0;
+  const recheck = !refreshDailyNow && !retryAt && continuing && prior.recheckAt && prior.recheckAt <= now;
+  if (recheck) {
+    for (const id of Object.keys(entries)) if (!Number.isFinite(entries[id]?.spend)) delete entries[id];
+    rejected.clear();
+    rejection = "";
+  }
   // An absent row leaves spend unknown, but the campaign has been checked for this pass.
   const pendingIds = eligible.filter((id) => !rejected.has(id) &&
     (!Object.hasOwn(entries, id) || needsPlacementRefresh(entries[id])));
-  pendingIds.sort((a, b) => statusOrder.indexOf(Number(catalog.get(a).status)) - statusOrder.indexOf(Number(catalog.get(b).status)) ||
-    Number(needsPlacementRefresh(entries[b])) - Number(needsPlacementRefresh(entries[a])));
-  for (let offset = 0; offset < pendingIds.length && !retryAt; offset += 50) {
+  pendingIds.sort((a, b) => byStatus(a, b) || Number(needsPlacementRefresh(entries[b])) - Number(needsPlacementRefresh(entries[a])));
+  for (let offset = 0; offset < pendingIds.length && !retryAt && !refreshDailyNow; offset += 50) {
     const ids = pendingIds.slice(offset, offset + 50);
-    const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
     try {
-      const body = await requestWbFullStats(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, wbHeaders(credentials));
-      const rows = Array.isArray(body) ? body : body.rows;
-      if (!Array.isArray(rows)) throw new Error("Некорректный формат рекламы WB.");
-      const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
+      const parsed = await getWbPromotionFacts(credentials, ids, start, end, days, mainPlacements);
       for (const id of ids) {
+        const dayFacts = confirmedWbAdDays(entries[id]?.dayFacts, parsed[id]?.dayFacts, days);
         if (needsPlacementRefresh(entries[id]) && !Number.isFinite(parsed[id]?.spend)) {
           // Keep the confirmed spend if refreshing the placement data produces no usable spend.
           if (parsed[id]) {
             const { impressions, mainPageImpressions, homePageSharePercent, placementCodes } = parsed[id];
-            entries[id] = { ...entries[id], impressions, mainPageImpressions, homePageSharePercent, placementCodes };
+            entries[id] = { ...entries[id], impressions, mainPageImpressions, homePageSharePercent, placementCodes, dayFacts };
           } else {
             entries[id] = { ...entries[id], placementRefreshUnavailable: true };
           }
         } else {
-          entries[id] = parsed[id] || null;
+          entries[id] = parsed[id] ? { ...parsed[id], dayFacts } : null;
         }
       }
     } catch (error) {
@@ -694,18 +733,20 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       !item.placementCodes.length && !Number.isFinite(item.homePageSharePercent)).length,
     nextRequestAt: retryAt
   };
-  const advertisingDays = Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)]));
-  const advertisingPartialDays = Object.fromEntries(reportDays.map((day) => [day, partialCampaignDay(observedCampaigns, day)]));
+  const advertisingDays = Object.fromEntries(days.map((day) => [day, campaignDay(observedCampaigns, day)]));
+  const advertisingPartialDays = Object.fromEntries(days.map((day) => [day, partialCampaignDay(observedCampaigns, day)]));
   return {
     campaigns, advertisingDays, advertisingPartialDays, placementCodes, placementCoverage,
-    scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete,
-      placementRefreshPending: placementCoverage.pending > 0 },
+    scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days, retryAt, recheckAt, complete,
+      placementRefreshPending: placementCoverage.pending > 0,
+      dailyRefresh: refreshDaily ? { day: days[0], checked: [...dailyChecked], pending: dailyPending > 0 } : null },
     overviewComplete: complete, records: campaigns.length,
     message: [
       `РК: ${campaigns.length}; проверено ${checked} из ${eligible.length}, расходы подтверждены для ${verified}.`,
       checked > verified && `WB не передал подтверждённые расходы для ${checked - verified} проверенных РК.`,
       rejected.size && `WB отклонил запросы по ${rejected.size} РК (${rejection}).`,
-      (pending || placementCoverage.pending) && failure
+      dailyPending > 0 && `Ожидают проверки за ${days[0]} МСК: ${dailyPending} РК.`,
+      failure
     ].filter(Boolean).join(" ")
   };
 }
