@@ -332,7 +332,19 @@ async function getWbSales(credentials, bounds) {
   for (const row of Array.isArray(orders) ? orders : []) {
     const date = parseDate(row.date || row.lastChangeDate);
     const target = date && date >= bounds.currentStart ? current : previous;
-    if (date && date >= bounds.previousStart && !row.isCancel) addMetric(target, productKey(row), "orders", 1);
+    if (date && date >= bounds.previousStart && !row.isCancel) {
+      const key = productKey(row);
+      addMetric(target, key, "orders", 1);
+      const metrics = target.get(key);
+      const rawAmount = [row.priceWithDisc, row.finishedPrice, row.totalPrice, row.priceWithDiscount]
+        .find((value) => hasReportAmount(value));
+      if (!Object.hasOwn(metrics, "ordersRevenue")) {
+        metrics.ordersRevenue = 0;
+        metrics.ordersRevenueComplete = true;
+      }
+      if (rawAmount === undefined) metrics.ordersRevenueComplete = false;
+      else if (metrics.ordersRevenueComplete) metrics.ordersRevenue += numericReportValue(rawAmount);
+    }
   }
   for (const row of Array.isArray(sales) ? sales : []) {
     const date = parseDate(row.date || row.saleDate || row.lastChangeDate);
@@ -341,6 +353,10 @@ async function getWbSales(credentials, bounds) {
     const isReturn = row.saleID?.startsWith("R") || Number(row.quantity) < 0;
     addMetric(target, productKey(row), isReturn ? "returns" : "sales", 1);
     if (!isReturn) addMetric(target, productKey(row), "revenue", Number(row.forPay || row.finishedPrice || row.priceWithDisc || 0));
+  }
+  for (const metrics of [...current.values(), ...previous.values()]) {
+    if (!metrics.ordersRevenueComplete) metrics.ordersRevenue = null;
+    delete metrics.ordersRevenueComplete;
   }
   return { current, previous, sales, records: (orders?.length || 0) + (sales?.length || 0) };
 }
