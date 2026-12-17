@@ -1,4 +1,5 @@
 import { buildMarketRadar } from "./market-intelligence.mjs";
+import { buildMonitoringAlerts } from "./monitoring.mjs";
 import { classifyAbc } from "./abc-report.mjs";
 
 const round = (value, digits = 1) => {
@@ -403,11 +404,11 @@ function buildDailyBrief(state, analysis, profitability, supplyPlan, communicati
     marginRubles: round(item.profit, 0), margin: item.revenue ? round(item.profit / item.revenue * 100) : null,
     marginChange: null
   })).sort((a, b) => b.revenue - a.revenue);
-  const excessStock = supplyPlan.rows.filter((row) => row.coverageDays !== null && row.coverageDays > Number(analysis.settings.excessStockDays || 60))
+  const excessStock = [...buildMonitoringAlerts(state, analysis).excess.filter((row) => row.marketplace === "wildberries"), ...supplyPlan.rows.filter((row) => row.marketplace !== "wildberries" && row.coverageDays !== null && row.coverageDays > Number(analysis.settings.excessStockDays || 60))
     .map((row) => {
       const product = analysis.products.find((item) => item.accountId === row.accountId && item.sku === row.sku);
       return { accountId: row.accountId, marketplace: row.marketplace, sku: row.sku, name: row.name, category: product?.content?.category || product?.category || "Без категории", stock: row.stock, coverageDays: row.coverageDays };
-    }).sort((a, b) => a.category.localeCompare(b.category, "ru") || b.coverageDays - a.coverageDays);
+    })].sort((a, b) => a.category.localeCompare(b.category, "ru") || (b.coverageDays ?? Infinity) - (a.coverageDays ?? Infinity));
   const abcAnalysis = buildAbcAnalysis(analysis, profitability);
   const alerts = buildNotificationAlerts(state, analysis);
   const advertising = analysis.campaigns.slice().sort((a, b) => (b.metrics?.drr || 0) - (a.metrics?.drr || 0)).slice(0, 20).map((campaign) => ({

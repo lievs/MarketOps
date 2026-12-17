@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { analyzeState } from "../src/analytics.mjs";
-import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, campaignDay, closedDays, importMonitoringFacts, promotionFacts } from "../src/monitoring.mjs";
+import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, projectedStock, campaignDay, closedDays, importMonitoringFacts, promotionFacts } from "../src/monitoring.mjs";
 import { acknowledgeTelegramPage, dailyReportDue, dispatchTelegramBridge, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
 import { compareCompetitor } from "../src/competitor-monitor.mjs";
 import { syncMarketplaceData } from "../src/marketplaces.mjs";
@@ -95,12 +95,12 @@ test("WB повторяет пакет РК после 429 и обходит в�
     }
     if (url.pathname.endsWith("/products")) {
       const { selectedPeriod, pastPeriod } = JSON.parse(options.body);
-      const stats = (period) => ({ period, orderCount: 3, orderSum: 150, cartCount: 6 });
+      const stats = (period) => ({ period, orderCount: 3, orderSum: 150, cartCount: 6, buyoutCount: 2, cancelCount: 1, conversions: { buyoutPercent: 67 } });
       return Response.json({ data: { products: [{ product: { nmId: 3, subjectName: "Куртки" },
         statistic: { selected: stats(selectedPeriod), past: stats(pastPeriod) } }] } });
     }
     if (url.pathname.includes("/cards/list")) return Response.json({ cards: [{ nmID: 3, vendorCode: "SKU", title: "Куртка" }] });
-    if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10 }] });
+    if (url.pathname.includes("/stocks-report/")) return Response.json({ items: [{ nmId: 3, quantity: 10, inWayToClient: 20, inWayFromClient: 4 }, { nmId: 3, quantity: 5, inWayToClient: 10, inWayFromClient: 2 }] });
     if (url.pathname.endsWith("/sales")) return Response.json([{ nmId: 3, date: current, saleID: "S1", finishedPrice: 70 }]);
     if (url.pathname.endsWith("/orders")) {
       ordersCalls += 1;
@@ -121,6 +121,10 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);
   assert.equal(first.monitoringDays[current].sales.byProduct["3"].saleRub, 70);
   assert.equal(first.products[0].current.ordersRevenue, 125);
+  assert.equal(first.products[0].stock, 15);
+  assert.equal(first.products[0].stockToClient, 30);
+  assert.equal(first.products[0].stockFromClient, 6);
+  assert.equal(first.products[0].stockBuyoutPercent, 67);
   assert.equal(first.capabilityStatus.overviewOrders.overviewOrders.ordersRevenue, 150);
 
   throttle = true;
@@ -210,4 +214,33 @@ test("журнал сравнивает полные дни и цены конк
   assert.equal(result.change, 100);
   const comparison = compareCompetitor({ observations: [{ price: 100 }, { price: null }] }, { price: 120 });
   assert.ok(comparison.reasons.includes("цена: 100 → 120"));
+});
+
+test("избыточный сток WB включает возвраты и не учитывает ожидаемые выкупы", () => {
+  const product = { marketplace: "wildberries", accountId: "a", sku: "SKU", stockObserved: true,
+    stock: 100, stockToClient: 100, stockFromClient: 20, stockBuyoutPercent: 40, stockSales30d: 60 };
+  const state = { connections: [account("a")], products: [product], campaigns: [] };
+  const alerts = buildMonitoringAlerts(state, analyzeState(state));
+  assert.equal(alerts.excess.length, 1);
+  assert.equal(alerts.excess[0].expectedReturns, 80);
+  assert.equal(alerts.excess[0].projectedStock, 180);
+  assert.equal(alerts.excess[0].coverageDays, 90);
+  assert.equal(alerts.excess[0].excessUnits, 60);
+  assert.equal(projectedStock({ ...product, stockBuyoutPercent: 100 }).projectedStock, 120);
+  assert.equal(projectedStock({ ...product, stockBuyoutPercent: 0 }).projectedStock, 220);
+  const incomplete = projectedStock({ ...product, stockBuyoutPercent: null });
+  assert.equal(incomplete.projectedStock, null);
+  assert.equal(incomplete.lowerBound, 120);
+  assert.equal(incomplete.stockBasis, "minimum");
+});
+
+test("возвраты могут создать избыточный сток при нулевом остатке", () => {
+  const product = { marketplace: "wildberries", accountId: "a", sku: "SKU", stockObserved: true,
+    stock: 0, stockToClient: 100, stockFromClient: 40, stockBuyoutPercent: 40, stockSales30d: 0 };
+  const state = { connections: [account("a")], products: [product], campaigns: [] };
+  const alerts = buildMonitoringAlerts(state, analyzeState(state));
+  assert.equal(alerts.excess[0].projectedStock, 100);
+  assert.equal(alerts.excess[0].coverageDays, null);
+  assert.equal(alerts.excess[0].excessUnits, 100);
+  assert.equal(alerts.lowStock.length, 1);
 });

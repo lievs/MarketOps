@@ -29,7 +29,7 @@ export function formatMonitoringDaily(report, alerts, settings = {}, overview = 
       if (!stock.length) lines.push("Нет подтверждённых позиций.");
       for (const item of stock) {
         const coverage = item.coverageDays === null ? "без продаж за 30 дней" : `${display.format(item.coverageDays)} дн.`;
-        lines.push(`• ${item.category} · ${item.sku} · ${display.format(item.stock)} шт. · ${coverage}`);
+        lines.push(`• ${item.category} · ${item.sku} · ${display.format(item.stock)} шт. · ${coverage}${item.stockBasis === "forecast" ? ` · прогноз ${display.format(item.projectedStock)} шт. (возвраты ${display.format(item.expectedReturns)} шт.)` : item.stockBasis === "minimum" ? " · минимум, неполные данные о возвратах" : ""}`);
       }
     }
     if (selected.has("advertising")) {
