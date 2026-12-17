@@ -1,4 +1,5 @@
 import { buildMarketRadar } from "./market-intelligence.mjs";
+import { classifyAbc } from "./abc-report.mjs";
 
 const round = (value, digits = 1) => {
   const factor = 10 ** digits;
@@ -125,25 +126,10 @@ function buildAbcAnalysis(analysis, profitability) {
     sales: Number(product.current?.sales || 0),
     stock: Number(product.stock || 0),
     profit: Number(profitByKey.get(`${product.accountId}:${product.sku}`)?.profit || 0)
-  })).sort((a, b) => b.revenue - a.revenue);
-  const totalRevenue = rows.reduce((total, row) => total + row.revenue, 0);
-  let accumulated = 0;
-  const classified = rows.map((row) => {
-    const sharePercent = totalRevenue ? row.revenue / totalRevenue * 100 : null;
-    accumulated += sharePercent || 0;
-    const group = sharePercent === null ? null : accumulated <= 80 ? "A" : accumulated <= 95 ? "B" : "C";
-    return { ...row, sharePercent: sharePercent === null ? null : round(sharePercent, 1), cumulativePercent: sharePercent === null ? null : round(accumulated, 1), group };
-  });
+  }));
   return {
-    method: "Выручка текущего периода; границы A ≤ 80%, B ≤ 95%, C > 95%.",
-    totalRevenue: round(totalRevenue, 0),
-    rows: classified,
-    summary: ["A", "B", "C"].map((group) => ({
-      group,
-      products: classified.filter((row) => row.group === group).length,
-      revenue: round(sum(classified.filter((row) => row.group === group), (row) => row.revenue), 0),
-      profit: round(sum(classified.filter((row) => row.group === group), (row) => row.profit), 0)
-    }))
+    method: "По выручке текущего периода, пороги 80% и 95%.",
+    ...classifyAbc(rows)
   };
 }
 
