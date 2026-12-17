@@ -1,7 +1,13 @@
 async function telegramRequest(token, method, payload) {
-  const response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
-    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)
-  });
+  let response;
+  try {
+    response = await fetch(`https://api.telegram.org/bot${token}/${method}`, {
+      method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload), signal: AbortSignal.timeout(15000)
+    });
+  } catch (error) {
+    const cause = error.cause?.code || error.cause?.message || error.code || error.message || "неизвестная ошибка сети";
+    throw new Error(`Не удалось подключиться к Telegram API: ${cause}`);
+  }
   const body = await response.json().catch(() => ({}));
   if (!response.ok || !body.ok) throw new Error(body.description || `Telegram вернул HTTP ${response.status}`);
   return body.result;
