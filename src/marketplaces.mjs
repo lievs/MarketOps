@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { campaignDay, closedDays, fact, promotionFacts, ratio, shiftDay, total } from "./monitoring.mjs";
 
 const timeoutMs = 20000;
+const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
 function errorDetail(body, status) {
   return body?.message || body?.detail || body?.errorText || body?.error?.message || body?.error || `HTTP ${status}`;
@@ -17,6 +18,8 @@ async function requestJson(url, options = {}) {
   if (!response.ok) {
     const error = new Error(String(errorDetail(body, response.status)));
     error.status = response.status;
+    const retryAfter = Number(response.headers.get("retry-after"));
+    if (Number.isFinite(retryAfter) && retryAfter >= 0) error.retryAfterMs = retryAfter * 1000;
     throw error;
   }
   return body;
@@ -24,6 +27,25 @@ async function requestJson(url, options = {}) {
 
 function wbHeaders(credentials, json = false) {
   return { Authorization: credentials.token, Accept: "application/json", ...(json ? { "Content-Type": "application/json" } : {}) };
+}
+
+async function requestWbFullStats(url, headers) {
+  const retryDelays = [0, 21000, 42000];
+  let lastError;
+  for (let attempt = 0; attempt < retryDelays.length; attempt += 1) {
+    const delay = lastError?.retryAfterMs ?? retryDelays[attempt];
+    if (delay) await sleep(delay);
+    try {
+      return await requestJson(url, { headers });
+    } catch (error) {
+      lastError = error;
+      if (error.status !== 429) throw error;
+    }
+  }
+  const error = new Error(`Лимит WB после ${retryDelays.length} попыток; пакет РК сохранён для следующего цикла.`);
+  error.status = 429;
+  error.cause = lastError;
+  throw error;
 }
 
 function ozonHeaders(credentials) {
@@ -336,7 +358,8 @@ async function getWbSales(credentials, bounds) {
       const key = productKey(row);
       addMetric(target, key, "orders", 1);
       const metrics = target.get(key);
-      const rawAmount = [row.priceWithDisc, row.finishedPrice, row.totalPrice, row.priceWithDiscount]
+      const rawAmount = [row.priceWithDisc, row.priceWithDiscRub, row.finishedPrice, row.totalPrice,
+        row.priceWithDiscount, row.retailPriceWithDisc, row.retail_price_withdisc_rub]
         .find((value) => hasReportAmount(value));
       if (!Object.hasOwn(metrics, "ordersRevenue")) {
         metrics.ordersRevenue = 0;
@@ -504,18 +527,19 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const entries = continuing || prior?.end === end ? { ...prior.entries } : {};
   let cursor = prior?.cursor || 0;
   let failure = "";
-  // Each request accepts at most 50 campaign IDs. A throttle pauses the scan until the next cycle.
+  // Each request accepts at most 50 campaign IDs. WB may rate-limit fullstats, so retry a package
+  // before saving the cursor and continuing in the next synchronization cycle.
   for (; cursor < eligible.length; cursor += 50) {
     const ids = eligible.slice(cursor, cursor + 50);
     const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
     try {
-      const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, { headers: wbHeaders(credentials) });
+      const body = await requestWbFullStats(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, wbHeaders(credentials));
       const rows = Array.isArray(body) ? body : body.rows;
       if (!Array.isArray(rows)) throw new Error("Некорректный формат рекламы WB.");
       const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
       for (const id of ids) entries[id] = parsed[id] || null;
     } catch (error) {
-      failure = error.status === 429 ? "Лимит WB, проверка продолжится в следующем цикле." : error.message;
+      failure = error.status === 429 ? error.message : error.message;
       if (error.status === 400) {
         for (const id of ids) entries[id] = null;
         continue;
