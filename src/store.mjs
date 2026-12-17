@@ -557,8 +557,8 @@ export class JsonStore {
             at: connection.capabilityStatus.orders.updatedAt || connection.lastSyncAt, periodKey: saved.periodKey };
         }
         if (!adsReady && saved && saved.metrics.adSpend !== null && !saved.adsSnapshotAt) {
-          const { adSpend, advertisingCarts } = saved.metrics;
-          snapshots.ads = { adSpend, advertisingCarts, at: connection.capabilityStatus.advertising.updatedAt || connection.lastSyncAt,
+          const { adSpend, advertisingCarts, impressions, mainPageImpressions } = saved.metrics;
+          snapshots.ads = { adSpend, advertisingCarts, impressions, mainPageImpressions, at: connection.capabilityStatus.advertising.updatedAt || connection.lastSyncAt,
             window: saved.basketWindow };
         }
       }

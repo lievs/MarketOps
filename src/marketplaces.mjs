@@ -266,6 +266,7 @@ async function collect(name, statuses, warnings, task, optional = true, previous
     statuses[name] = capability("ok", result?.message || "Данные получены", records);
     if (typeof result?.overviewComplete === "boolean") statuses[name].overviewComplete = result.overviewComplete;
     if (result?.overviewOrders) statuses[name].overviewOrders = result.overviewOrders;
+    if (result?.placementCodes) statuses[name].placementCodes = result.placementCodes;
     return result;
   } catch (error) {
     const message = error.message || String(error);
@@ -634,10 +635,11 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
     };
   });
   const observedCampaigns = eligible.map((id) => entries[id]);
+  const placementCodes = [...new Set(observedCampaigns.flatMap((item) => item?.placementCodes || []))].sort().slice(0, 20);
   const advertisingDays = complete
     ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
   return {
-    campaigns, advertisingDays,
+    campaigns, advertisingDays, placementCodes,
     scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete },
     overviewComplete: complete, records: campaigns.length,
     message: [

@@ -146,8 +146,27 @@ export function importMonitoringFacts(account, products, rows, now = new Date())
   return incoming;
 }
 
+function wbPlacementCode(value) {
+  if (typeof value !== "string" && !Number.isSafeInteger(value)) return null;
+  const code = String(value).trim();
+  return code.length && code.length <= 60 ? code : null;
+}
+
+function homeImpressionsForRow(row, mainPlacements) {
+  const views = fact(row.views ?? row.impressions);
+  if (views === null) return null;
+  const count = fact(row.mainPageImpressions);
+  if (count !== null) return count <= views ? count : null;
+  if (views === 0) return 0;
+  const share = fact(row.mainPageSharePercent);
+  if (share !== null) return share <= 100 ? views * (share / 100) : null;
+  const code = wbPlacementCode(row.placement);
+  return code && mainPlacements.size ? (mainPlacements.has(code) ? views : 0) : null;
+}
+
 export function promotionFacts(rows, campaignIds, days, mainPlacements = []) {
   const ids = new Set(campaignIds.map(String));
+  const configuredMain = new Set(mainPlacements.map(wbPlacementCode).filter(Boolean));
   const byCampaign = new Map();
   for (const row of rows) {
     const id = String(row.advertId ?? row.advert_id ?? "");
@@ -164,12 +183,11 @@ export function promotionFacts(rows, campaignIds, days, mainPlacements = []) {
     const revenue = fields(items, (row) => row.sumPrice ?? row.sum_price ?? row.orderSum);
     const carts = fields(items, (row) => row.atbs);
     const impressions = direct.length ? fields(direct, (row) => row.views ?? row.impressions) : null;
-    const explicitMain = direct.length ? fields(direct, (row) => row.mainPageImpressions) : null;
-    const mappedMain = mainPlacements.length && direct.length && direct.every((row) => row.placement != null)
-      ? fields(direct, (row) => mainPlacements.includes(String(row.placement)) ? row.views ?? row.impressions : 0) : null;
-    const mainImpressions = explicitMain ?? mappedMain;
-    const rawHomeShare = items.length === 1 ? fact(items[0].mainPageSharePercent) : null;
-    const homeShare = rawHomeShare ?? ratio(mainImpressions, impressions);
+    const placementCodes = [...new Set(direct.map((row) => wbPlacementCode(row.placement)).filter(Boolean))].sort().slice(0, 20);
+    const mainImpressions = direct.length && knownConversions
+      ? total(direct.map((row) => homeImpressionsForRow(row, configuredMain))) : null;
+    const explicitShare = direct.length === 1 && impressions === null ? fact(direct[0].mainPageSharePercent) : null;
+    const homeShare = ratio(mainImpressions, impressions) ?? explicitShare;
     const dayFacts = Object.fromEntries(days.map((day) => {
       const relevant = direct.filter((row) => row.date === day);
       const spend = relevant.length ? fields(relevant, (row) => row.sum ?? row.spend) : null;
@@ -184,9 +202,8 @@ export function promotionFacts(rows, campaignIds, days, mainPlacements = []) {
     }));
     return [id, {
       spend: knownConversions ? spend : null, revenue: knownConversions ? revenue : null,
-      carts: knownConversions ? carts : null, impressions,
-      mainPageImpressions: knownConversions && homeShare !== null && homeShare <= 100
-        ? mainImpressions ?? (impressions === null ? null : impressions * homeShare / 100) : null,
+      carts: knownConversions ? carts : null, impressions, placementCodes,
+      mainPageImpressions: mainImpressions,
       clicks: fields(direct, (row) => row.clicks), orders: fields(items, (row) => row.orders),
       basketPrice: knownConversions && Number.isFinite(spend) && carts > 0 ? spend / carts : null,
       homePageSharePercent: knownConversions && homeShare !== null && homeShare <= 100 ? homeShare : null,

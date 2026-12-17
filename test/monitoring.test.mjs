@@ -74,6 +74,24 @@ test("реклама разделяет прямые расходы и атри�
   assert.equal(campaignDay([rollup["18"]], prior), null);
 });
 
+test("реклама взвешивает долю главной по прямым показам и учитывает подтверждённые коды", () => {
+  const rows = [
+    { advertId: 1, views: 100, mainPageSharePercent: 20, placement: "recommendations" },
+    { advertId: 1, views: 300, mainPageImpressions: 30 },
+    { advertId: 1, views: 100, placement: 7 },
+    { advertId: 1, views: 0 },
+    { advertId: 1, views: 1000, mainPageSharePercent: 80, conversionType: "associated" }
+  ];
+  let stats = promotionFacts(rows, [1], [day])["1"];
+  assert.equal(stats.homePageSharePercent, null);
+  stats = promotionFacts(rows, [1], [day], ["7"])["1"];
+  assert.equal(stats.impressions, 500);
+  assert.equal(stats.mainPageImpressions, 150);
+  assert.equal(stats.homePageSharePercent, 30);
+  assert.deepEqual(stats.placementCodes, ["7", "recommendations"]);
+  assert.equal(promotionFacts([{ advertId: 2, views: 10, mainPageImpressions: 11 }], [2], [day])["2"].homePageSharePercent, null);
+});
+
 test("WB повторяет пакет РК после 429 и обходит все страницы", async (t) => {
   const [current, previous] = closedDays();
   const batchRequests = [];
@@ -92,7 +110,7 @@ test("WB повторяет пакет РК после 429 и обходит в�
       if (throttle && ids.length === 1) return Response.json({}, { status: 429, headers: { "X-Ratelimit-Retry": "3600" } });
       if (batchRequests.length === 2) return new Response(JSON.stringify({ message: "too many requests" }), { status: 429, headers: { "retry-after": "0" } });
       return Response.json({ rows: ids.filter((id) => !throttle || id !== "1").flatMap((advertId) => [current, previous].map((date) =>
-        ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2 }))) });
+        ({ advertId, date, nmId: 3, sum: 10, views: 30, clicks: 4, orders: 1, sumPrice: 50, atbs: 2, placement: "search" }))) });
     }
     if (url.pathname.endsWith("/products")) {
       const { selectedPeriod, pastPeriod } = JSON.parse(options.body);
@@ -117,6 +135,7 @@ test("WB повторяет пакет РК после 429 и обходит в�
   assert.equal(first.campaigns.length, 51);
   assert.equal(first.advertisingScan.pending, false);
   assert.equal(first.capabilityStatus.advertising.overviewComplete, true);
+  assert.deepEqual(first.capabilityStatus.advertising.placementCodes, ["search"]);
   assert.deepEqual(batchRequests.map((ids) => ids.length), [50, 1, 1]);
   assert.equal(first.monitoringDays[current].advertising.sum, 510);
   assert.equal(first.monitoringDays[current].orders.byProduct["3"].orderRub, 150);

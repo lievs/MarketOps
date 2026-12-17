@@ -455,7 +455,7 @@ function renderOverview() {
       : "Расход и ДРР отображаются при наличии полной статистики рекламы.";
   const sourceDetails = scope.flatMap((account) => [
     account.ordersSnapshotAt && `заказы и выручка по последней успешной выгрузке от ${formatDate(account.ordersSnapshotAt)}`,
-    account.adsSnapshotAt && `расход по последней полной выгрузке от ${formatDate(account.adsSnapshotAt)}`,
+    account.adsSnapshotAt && `показатели рекламы по последней полной выгрузке от ${formatDate(account.adsSnapshotAt)}`,
     account.advertisingProgress?.message,
     account.advertisingProgress?.spend != null &&
       `По загруженным РК за ${account.advertisingProgress.start} — ${account.advertisingProgress.end} расход ${money.format(account.advertisingProgress.spend)}` +
@@ -908,6 +908,21 @@ function renderAds() {
     ["Цена корзины получена", `${known("basketPrice")} / ${campaigns.length}`],
     ["Доля главной получена", `${known("homePageSharePercent")} / ${campaigns.length}`]
   ].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  const wbAccounts = [...accounts.values()].filter((account) => account.marketplace === "wildberries" && account.dataMode === "api");
+  const placementMap = settings.wbMainPlacements || [];
+  const placementInfo = $("#wb-main-page-diagnostics");
+  placementInfo.hidden = !wbAccounts.length;
+  placementInfo.replaceChildren(...wbAccounts.map((account) => {
+    const line = document.createElement("p");
+    const codes = account.capabilityStatus?.advertising?.placementCodes || [];
+    const source = codes.length ? `Коды размещений в ответе WB — ${codes.join(", ")}.` : "Полученные коды размещений пока отсутствуют.";
+    const hasShare = campaigns.some((campaign) => campaign.accountId === account.id && Number.isFinite(campaign.homePageSharePercent));
+    const hint = !hasShare && codes.length && !placementMap.length
+      ? " Если WB выделяет главную отдельным кодом, укажите его в «Общая сводка → Настройки сводки»."
+      : !hasShare ? " Для расчёта нужны показы на главной и общее число показов." : "";
+    line.textContent = `${account.label || account.accountName} · ${source}${hint}`;
+    return line;
+  }));
   $("#ads-max-drr").value = settings.targetDrr ?? 14;
   $("#ads-min-ctr").value = settings.minCtr ?? 2;
   $("#ads-min-stock").value = settings.minStockUnits ?? 10;
