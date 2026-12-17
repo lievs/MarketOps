@@ -333,6 +333,9 @@
               </article>
               <article class="panel">
                 <div class="panel-header"><div><span class="eyebrow">История наблюдений</span><h2 id="competitor-history-title">Выберите конкурента</h2></div><span class="period-chip" id="competitor-history-status">нет данных</span></div>
+                <button class="secondary-button" type="button" id="competitor-price-source" hidden>Проверять через Chrome</button>
+                <a id="competitor-browser-download" href="/api/competitor-browser/extension.zip" hidden>Скачать расширение Chrome</a>
+                <p class="panel-copy" id="competitor-price-source-note" hidden></p>
                 <div id="competitor-history"></div>
               </article>
             </div>
@@ -545,7 +548,7 @@
               </article>
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Рынок</span><h2>Мониторинг конкурентов</h2></div><button class="secondary-button" id="check-competitors">Проверить сейчас</button></div>
-                <p class="panel-copy">Добавьте публичные ссылки на карточки WB/Ozon. Сервис проверяет доступную цену, сохраняет историю и сообщает изменение. Если площадка закрыла цену для серверного запроса, запись получает статус «нет данных».</p>
+                <p class="panel-copy">Добавьте публичные ссылки на карточки WB/Ozon. Для WB отслеживается цена без кошелька. При доступной цене сервис ведёт историю и сообщает об изменениях.</p>
                 <form id="competitor-form" class="inline-settings">
                   <label>Название конкурента<input id="competitor-name" required placeholder="Конкурент · модель"></label>
                   <label>Ссылка на карточку<input id="competitor-url" type="url" required placeholder="https://www.wildberries.ru/catalog/..." /></label>

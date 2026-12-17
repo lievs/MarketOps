@@ -21,8 +21,9 @@ import { importMarketRows } from "./market-importer.mjs";
 import { analyzeAgentWithAI, askMarketplaceAssistant, DEFAULT_AI_MODEL, discoverMarketNichesWithAI, testOpenAI } from "./ai.mjs";
 import { completeChatGPTSignIn, disconnectChatGPT, getChatGPTAccess, getChatGPTConnection, startChatGPTSignIn } from "./chatgpt-auth.mjs";
 import { buildDailySnapshot, buildOperationsView } from "./operations.mjs";
-import { refreshCompetitors } from "./competitor-monitor.mjs";
+import { browserCompetitorTargets, refreshCompetitors, saveBrowserCompetitorPrice, wbBrowserProduct } from "./competitor-monitor.mjs";
 import { fetchStockSheet } from "./stock-sheet.mjs";
+import AdmZip from "adm-zip";
 import XLSX from "xlsx";
 import { compareReconciliationMonths, parseReconciliationArchive } from "./reconciliation.mjs";
 
@@ -53,10 +54,19 @@ function sendJson(response, status, body) {
 function bridgeSecretMatches(request) {
   const expected = String(process.env.TELEGRAM_BRIDGE_SECRET || "");
   const received = String(request.headers["x-marketops-bridge-secret"] || "");
+  return secretsMatch(expected, received);
+}
+
+function secretsMatch(expected, received) {
   if (!expected || !received) return false;
   const expectedBuffer = Buffer.from(expected);
   const receivedBuffer = Buffer.from(received);
   return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer);
+}
+
+function browserPriceSecret() {
+  const secret = process.env.MARKETOPS_BROWSER_PRICE_SECRET || "";
+  return /^[a-f0-9]{64}$/i.test(secret) ? secret : "";
 }
 
 function dashboardPayload() {
@@ -113,6 +123,7 @@ function dashboardPayload() {
     },
     notifications: { ...currentState.notifications, deliveryJob: undefined, deliveredAlertKeys: undefined },
     integrations: {
+      competitorBrowser: { configured: Boolean(browserPriceSecret()) },
       telegram: {
         connected: Boolean(currentState.notifications?.telegramEnabled),
         bridgeConfigured: Boolean(process.env.TELEGRAM_BRIDGE_SECRET),
@@ -966,6 +977,64 @@ async function handleApi(request, response, pathname) {
     if (!requirePermission(response, "execute")) return;
     const result = await runSystemCycle("manual", true);
     return sendJson(response, result.errors.length ? 207 : 200, { ...dashboardPayload(), cycleErrors: result.errors });
+  }
+  if (request.method === "GET" && pathname === "/api/competitor-browser/extension.zip") {
+    if (!requirePermission(response, "manage_settings")) return;
+    const zip = new AdmZip();
+    for (const file of ["manifest.json", "worker.js", "card-price.js", "settings.html", "settings.css", "settings.js"]) {
+      zip.addFile(`marketops-wb-prices/${file}`, await readFile(path.join(rootDir, "browser-price-monitor", file)));
+    }
+    const bytes = zip.toBuffer();
+    response.writeHead(200, { "Content-Type": "application/zip", "Content-Disposition": 'attachment; filename="marketops-wb-prices.zip"', "Cache-Control": "no-store" });
+    return response.end(bytes);
+  }
+  if (pathname === "/api/competitor-browser/queue" || pathname === "/api/competitor-browser/observations") {
+    const secret = browserPriceSecret();
+    if (!secret) return sendJson(response, 503, { error: "Браузерный сбор цен ещё не настроен на сервере." });
+    if (!secretsMatch(secret, String(request.headers["x-marketops-price-secret"] || ""))) {
+      return sendJson(response, 401, { error: "Проверьте ключ браузерного сборщика." });
+    }
+    if (request.method === "GET" && pathname.endsWith("/queue")) {
+      const targets = browserCompetitorTargets(store.get()).slice(0, 6).map(({ trackerId, sku, url }) => ({ trackerId, sku, url }));
+      return sendJson(response, 200, { targets });
+    }
+    if (request.method === "POST" && pathname.endsWith("/observations")) {
+      const body = await readJson(request);
+      const { trackerId, sku, priceKopecks } = body || {};
+      if (typeof trackerId !== "string" || typeof sku !== "string" ||
+        !(priceKopecks === null || (Number.isSafeInteger(priceKopecks) && priceKopecks > 0))) {
+        return sendJson(response, 400, { error: "Не удалось принять наблюдение цены." });
+      }
+      const state = store.get();
+      const tracker = state.competitorTrackers?.find((item) => item.id === trackerId);
+      if (!tracker || tracker.enabled === false || tracker.priceSource !== "browser" || wbBrowserProduct(tracker.url)?.sku !== sku) {
+        return sendJson(response, 404, { error: "Карточка не найдена в браузерном мониторинге." });
+      }
+      const now = Date.now();
+      if (!browserCompetitorTargets({ competitorTrackers: [tracker] }, now).length) {
+        return sendJson(response, 409, { error: "Эта карточка уже проверена в текущем интервале." });
+      }
+      const alert = await saveBrowserCompetitorPrice(store, tracker, priceKopecks, now);
+      if (alert) wakeTelegram();
+      return sendJson(response, 201, { recorded: true, priceAvailable: priceKopecks !== null });
+    }
+    return sendJson(response, 405, { error: "Этот метод не поддерживается." });
+  }
+  const competitorPriceSource = pathname.match(/^\/api\/competitors\/([^/]+)\/price-source$/);
+  if (request.method === "PATCH" && competitorPriceSource) {
+    if (!requirePermission(response, "manage_settings")) return;
+    const id = decodeURIComponent(competitorPriceSource[1]);
+    const body = await readJson(request);
+    const source = body?.source;
+    if (source !== "browser" && source !== "server") return sendJson(response, 400, { error: "Укажите источник цены." });
+    const tracker = store.get().competitorTrackers?.find((item) => item.id === id);
+    if (!tracker) return sendJson(response, 404, { error: "Конкурент не найден." });
+    if (source === "browser" && !wbBrowserProduct(tracker.url)) return sendJson(response, 400, { error: "Для Chrome нужна прямая ссылка WB вида /catalog/артикул/detail.aspx." });
+    if (source === "browser" && !browserPriceSecret()) return sendJson(response, 503, { error: "Сначала настройте ключ браузерного сборщика на сервере." });
+    if ((tracker.priceSource || "server") !== source) {
+      await store.updateOperationItem("competitorTrackers", id, { priceSource: source, lastError: null, status: "new" });
+    }
+    return sendJson(response, 200, dashboardPayload());
   }
   if (request.method === "POST" && pathname === "/api/competitors") {
     if (!requirePermission(response, "manage_settings")) return;
