@@ -21,7 +21,7 @@ export function formatDailyBrief(brief, options = {}) {
   const trend = (item) => item.changePercent === null || item.changePercent === undefined ? "без сопоставимой базы" : `${item.changePercent >= 0 ? "+" : ""}${item.changePercent}%`;
   const kpis = (brief.kpis || []).map((item) => `• ${item.label}: ${value(item)} (${trend(item)})`).join("\n");
   const categories = (brief.categories || []).slice(0, 10).map((item) => `• ${item.name}: заказы ${item.orders} шт.; продажи ${item.sales} шт. / ${Math.round(item.revenue).toLocaleString("ru-RU")} ₽; ДРР ${item.drrToSales ?? "—"}%; маржа ${item.margin ?? "—"}%`).join("\n");
-  const excess = (brief.excessStock || []).slice(0, 20).map((item) => `• ${item.category} · ${item.sku} · ${item.name}: ${item.stock} шт., ${item.coverageDays} дн.`).join("\n");
+  const excess = (brief.excessStock || []).slice(0, 20).map((item) => `• ${item.category} · ${item.sku} · ${item.name}: ${item.stock} шт., ${item.coverageDays === null ? "без продаж" : `${Math.round(item.coverageDays)} дн.`}${item.stockBasis === "forecast" ? `, прогноз ${Math.round(item.projectedStock)} шт.` : item.stockBasis === "minimum" ? ", минимум (неполные данные)" : ""}`).join("\n");
   const alerts = brief.alerts || {};
   const drrAlerts = (alerts.drr || []).slice(0, 20).map((item) => `• ${item.sku || "без SKU"} · ${item.name}: ${item.detail}`).join("\n");
   const lowStockAlerts = (alerts.lowStock || []).slice(0, 20).map((item) => `• ${item.sku || "без SKU"} · ${item.name}: ${item.detail}`).join("\n");
