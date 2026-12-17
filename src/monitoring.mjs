@@ -209,6 +209,24 @@ export function campaignDay(campaigns, day) {
   return { sum, byProduct, missingMeansZero: true };
 }
 
+// Forecast stock, not immediately available inventory. Already returning units
+// are counted once; only the non-buyout share of outbound units is added.
+export function projectedStock(product) {
+  const stock = fact(product.stock);
+  const toClient = fact(product.stockToClient);
+  const fromClient = fact(product.stockFromClient);
+  const rate = fact(product.stockBuyoutPercent);
+  const buyoutPercent = rate !== null && rate <= 100 ? rate : null;
+  const expectedNonBuyouts = toClient === 0 ? 0
+    : toClient !== null && buyoutPercent !== null ? toClient * (100 - buyoutPercent) / 100 : null;
+  const expectedReturns = total([fromClient, expectedNonBuyouts]);
+  const projected = total([stock, expectedReturns]);
+  // A known minimum can establish excess even if some pipeline data are missing.
+  const lowerBound = stock === null ? null : stock + (fromClient ?? 0) + (expectedNonBuyouts ?? 0);
+  return { stock, toClient, fromClient, buyoutPercent, expectedReturns,
+    projectedStock: projected, lowerBound, stockBasis: projected !== null ? "forecast" : "minimum" };
+}
+
 export function buildMonitoringAlerts(state, analysis, { includeDemo = true } = {}) {
   const notifications = state.notifications || {};
   const accounts = new Map(monitoredConnections(state).filter((account) => includeDemo || account.dataMode !== "demo")
@@ -258,16 +276,20 @@ export function buildMonitoringAlerts(state, analysis, { includeDemo = true } = 
     if (notifications.notifyLowStock !== false) {
       check(product, { type: "low-stock", label: "Остаток", value, limit, unit: " шт.", breach: value < limit });
     }
-    if (!(value > 0)) continue;
     const account = accounts.get(product.accountId);
     const productId = String(product.nmId || product.analyticsSku || product.sku);
     const sold = fact(product.stockSales30d) ?? total(recentDays.map((day) =>
       account.monitoringDays?.[day]?.manual?.byProduct?.[productId]?.sales));
-    const days = sold > 0 && value !== null ? value * 30 / sold : null;
-    if (value > 0 && (days > 60 || sold === 0)) {
+    const isWb = (product.marketplace || account.marketplace) === "wildberries";
+    const projection = isWb ? projectedStock(product) : { stock: value, lowerBound: value, stockBasis: "available" };
+    const basis = projection.lowerBound;
+    const days = sold > 0 && basis !== null ? basis * 30 / sold : null;
+    if (basis > 0 && (days > 60 || sold === 0)) {
       excess.push({
-        accountId: product.accountId, sku: product.sku, name: product.name, stock: value,
-        category: product.content?.category || product.category || "Без категории", coverageDays: days
+        ...projection, accountId: product.accountId, marketplace: product.marketplace || account.marketplace,
+        sku: product.sku, name: product.name, sales30d: sold,
+        category: product.content?.category || product.category || "Без категории", coverageDays: days,
+        excessUnits: sold === 0 ? basis : Math.max(0, basis - sold * 2)
       });
     }
   }
