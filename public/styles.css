@@ -53,11 +53,15 @@ button { cursor: pointer; }
 .brand strong { display: block; font-size: 1.06rem; }
 .brand span { color: #9ea9c1; font-size: .76rem; }
 .nav { display: grid; gap: 6px; }
-.nav-item { border: 0; background: transparent; color: #aeb8ce; min-height: 46px; border-radius: 12px; padding: 0 12px; display: flex; gap: 12px; align-items: center; text-align: left; font-size: .92rem; font-weight: 650; transition: .18s ease; }
+.nav-item { border: 0; background: transparent; color: #aeb8ce; min-height: 56px; border-radius: 12px; padding: 7px 12px; display: flex; gap: 12px; align-items: center; text-align: left; font-size: .92rem; font-weight: 650; transition: .18s ease; }
 .nav-item:hover { color: white; background: rgba(255,255,255,.06); }
 .nav-item.active { color: white; background: var(--nav-soft); }
 .nav-icon { width: 22px; font-size: 1.12rem; text-align: center; color: #8996b2; }
 .nav-item.active .nav-icon { color: #a995ff; }
+.nav-copy { display: grid; gap: 2px; min-width: 0; }
+.nav-copy strong { font-size: .88rem; line-height: 1.1; color: inherit; }
+.nav-copy small { color: #7f8ba6; font-size: .72rem; font-weight: 500; line-height: 1.1; }
+.nav-item.active .nav-copy small { color: #b9afff; }
 .nav-count { margin-left: auto; min-width: 23px; height: 22px; padding: 0 6px; border-radius: 11px; background: #724ff5; display: grid; place-items: center; font-size: .72rem; color: white; }
 .sidebar-footer { margin-top: auto; }
 .automation-card { border: 1px solid rgba(255,255,255,.09); background: rgba(255,255,255,.045); border-radius: 14px; padding: 14px; }

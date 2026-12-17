@@ -52,8 +52,6 @@ function renderAll() {
   $("#nav-action-count").textContent = data.summary.activeActions;
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
-  $("#nav-competitor-count").textContent = data.operations?.competitors?.length || 0;
-  $("#nav-journal-count").textContent = data.activity?.length || 0;
   renderActiveUser();
   renderHero();
   renderWbMonitoring();
@@ -62,6 +60,7 @@ function renderAll() {
   renderRevenueChart();
   renderFocus();
   renderStock();
+  renderStockViews();
   renderWorkplaces();
   renderAgents();
   renderAssistantChat();
@@ -73,6 +72,7 @@ function renderAll() {
   renderConnections();
   renderSystem();
   renderJournal();
+  renderNotifications();
   renderCompetitors();
   renderFinance();
   renderSupply();
@@ -80,6 +80,45 @@ function renderAll() {
   renderDailyReport();
   renderReconciliation();
   renderPermissionState();
+}
+
+function renderStockViews() {
+  const products = state.dashboard.products || [];
+  const excess = state.dashboard.dailyBrief?.excessStock || [];
+  const hasWms = products.some((product) => product.stockSources?.wms !== undefined);
+  const hasSelSup = products.some((product) => product.stockSources?.selsup !== undefined);
+  const stockSummary = $("#stock-source-summary");
+  if (stockSummary) {
+    stockSummary.innerHTML = [
+      ["WB", `${products.length} SKU`],
+      ["WMS", hasWms ? "подключён" : "нет источника"],
+      ["SelSup", hasSelSup ? "подключён" : "нет источника"],
+      ["Расхождения", "—"]
+    ].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  }
+  const stockTable = $("#stock-reconciliation-table");
+  if (stockTable) {
+    stockTable.innerHTML = products.map((product) => {
+      const wms = product.stockSources?.wms;
+      const selsup = product.stockSources?.selsup;
+      return `<tr><td class="product-cell"><strong>${escapeHtml(product.sku)}</strong><span>${escapeHtml(product.name)}</span></td><td>${escapeHtml(product.content?.category || product.category || "Без категории")}</td><td>${number.format(product.stock)} шт.</td><td>${wms === undefined ? "нет источника" : `${number.format(wms)} шт.`}</td><td>${selsup === undefined ? "нет источника" : `${number.format(selsup)} шт.`}</td><td><span class="metric-status ${wms === undefined || selsup === undefined ? "warn" : ""}">${wms === undefined || selsup === undefined ? "неполная сверка" : "сверено"}</span></td></tr>`;
+    }).join("") || `<tr><td colspan="6">Остатки не загружены.</td></tr>`;
+  }
+  const excessSummary = $("#excess-stock-summary");
+  if (excessSummary) {
+    excessSummary.innerHTML = [["Артикулов", excess.length], ["Остаток", `${number.format(excess.reduce((sum, item) => sum + Number(item.stock || 0), 0))} шт.`], ["Порог", "> 60 дней"], ["Источник", "текущий срез"]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  }
+  const excessTable = $("#excess-stock-table");
+  if (excessTable) {
+    excessTable.innerHTML = excess.map((item) => `<tr><td class="product-cell"><strong>${escapeHtml(item.sku)}</strong><span>${escapeHtml(item.name)}</span></td><td>${escapeHtml(item.category || "Без категории")}</td><td>${escapeHtml(item.account || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td><span class="metric-status warn">${number.format(item.coverageDays)} дней</span></td></tr>`).join("") || `<tr><td colspan="5">Избыточных остатков не найдено.</td></tr>`;
+  }
+}
+
+function renderNotifications() {
+  const list = $("#notifications-list");
+  if (!list) return;
+  const events = (state.dashboard.activity || []).slice(0, 30);
+  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
 }
 
 function renderWbMonitoring() {
@@ -1214,7 +1253,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Центр управления", "wb-monitoring": "WB мониторинг", agents: "Профессиональный менеджер", products: "Товары", ads: "Реклама и рекламные настройки", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", journal: "Журнал работы", connections: "Подключения", system: "ИИ и уведомления" };
+  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "Финансовая сверка", notifications: "Уведомления", system: "Настройки" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
