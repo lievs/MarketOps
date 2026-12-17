@@ -564,23 +564,33 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
     if (cursors.has(next) || page === 99) throw new Error("Не удалось выгрузить все страницы РК WB.");
     cursors.add(next);
   }
-  const eligible = [...catalog].filter(([, row]) => [7, 9, 11].includes(Number(row.status))).map(([id]) => id).sort();
-  const scanKey = createHash("sha256").update(JSON.stringify([eligible, mainPlacements])).digest("hex");
-  const prior = previousScan?.key === scanKey ? previousScan : null;
-  const continuing = prior?.cursor > 0 || Boolean(prior?.retryAt);
-  const start = continuing ? prior.start : isoDate(bounds.currentStart);
-  const end = continuing ? prior.end : isoDate(bounds.end);
+  const statusOrder = [9, 11, 7];
+  const eligible = [...catalog.keys()].filter((id) => statusOrder.includes(Number(catalog.get(id).status))).sort();
+  const placementsKey = JSON.stringify(mainPlacements);
+  const legacyKey = createHash("sha256").update(JSON.stringify([eligible, mainPlacements])).digest("hex");
+  const legacy = previousScan?.placementsKey === undefined && previousScan?.key === legacyKey;
+  const prior = legacy || previousScan?.placementsKey === placementsKey ? previousScan : null;
+  const todayStart = isoDate(bounds.currentStart);
+  const todayEnd = isoDate(bounds.end);
+  const continuing = prior && !prior.complete && (prior.pending || prior.cursor > 0 || prior.retryAt ||
+    (prior.start === todayStart && prior.end === todayEnd));
+  const start = continuing ? prior.start : todayStart;
+  const end = continuing ? prior.end : todayEnd;
   const reportDays = continuing ? prior.days : days;
-  const resumeEntries = continuing || (prior?.complete === false && prior.start === start && prior.end === end);
-  const entries = resumeEntries ? { ...prior.entries } : {};
-  let cursor = prior?.cursor || 0;
+  const now = Date.now();
+  const recheck = continuing && prior.recheckAt && prior.recheckAt <= now;
+  const entries = Object.fromEntries(continuing ? eligible.filter((id) => Object.hasOwn(prior.entries || {}, id) &&
+    (!(legacy || recheck) || Number.isFinite(prior.entries[id]?.spend))).map((id) => [id, prior.entries[id]]) : []);
+  const eligibleIds = new Set(eligible);
+  const rejected = new Set(continuing && !recheck ? (prior.rejected || []).filter((id) => eligibleIds.has(id)) : []);
+  let rejection = rejected.size ? prior.rejection : "";
   let failure = "";
-  let retryAt = previousScan?.retryAt > Date.now() ? previousScan.retryAt : null;
-  // Each request accepts at most 50 campaign IDs. WB may rate-limit fullstats, so retry a package
-  // before saving the cursor and continuing in the next synchronization cycle.
-  for (; cursor < eligible.length && !retryAt; cursor += 50) {
-    const ids = eligible.slice(cursor, cursor + 50).filter((id) => !Number.isFinite(entries[id]?.spend));
-    if (!ids.length) continue;
+  let retryAt = previousScan?.retryAt > now ? previousScan.retryAt : null;
+  // An absent row leaves spend unknown, but the campaign has been checked for this pass.
+  const pendingIds = eligible.filter((id) => !Object.hasOwn(entries, id) && !rejected.has(id));
+  pendingIds.sort((a, b) => statusOrder.indexOf(Number(catalog.get(a).status)) - statusOrder.indexOf(Number(catalog.get(b).status)));
+  for (let offset = 0; offset < pendingIds.length && !retryAt; offset += 50) {
+    const ids = pendingIds.slice(offset, offset + 50);
     const params = new URLSearchParams({ advertIds: ids.join(","), beginDate: start, endDate: end });
     try {
       const body = await requestWbFullStats(`https://advert-api.wildberries.ru/api/advert/v4/fullstats?${params}`, wbHeaders(credentials));
@@ -589,18 +599,23 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
       const parsed = promotionFacts(rows, ids, reportDays, mainPlacements);
       for (const id of ids) entries[id] = parsed[id] || null;
     } catch (error) {
-      failure = error.message;
-      if (error.status === 429) retryAt = error.retryAt;
       if (error.status === 400) {
-        for (const id of ids) entries[id] = null;
+        for (const id of ids) rejected.add(id);
+        rejection ||= error.message;
         continue;
       }
+      failure = error.message;
+      if (error.status === 429) retryAt = error.retryAt;
       break;
     }
   }
-  if (retryAt) failure = `Лимит WB. Загрузка продолжится не раньше ${new Date(retryAt).toLocaleTimeString("ru-RU", { timeZone: "Europe/Moscow" })} МСК.`;
+  if (retryAt) failure = `Лимит WB. Следующий запрос не раньше ${new Date(retryAt).toLocaleString("ru-RU", { timeZone: "Europe/Moscow" })} МСК.`;
+  const checked = Object.keys(entries).length;
   const verified = eligible.filter((id) => Number.isFinite(entries[id]?.spend)).length;
-  const complete = !failure && verified === eligible.length;
+  const pending = checked + rejected.size < eligible.length;
+  const complete = !pending && verified === eligible.length;
+  const recheckAt = !pending && !complete
+    ? (continuing && !recheck && prior.recheckAt) || Date.now() + 60 * 60_000 : null;
   const campaigns = [...catalog].map(([id, row]) => {
     const bids = (row.nms || []).flatMap((item) => {
       const values = Object.entries(item.bids_kopecks || {}).filter(([, value]) => fact(value) !== null).sort(([a], [b]) => a.localeCompare(b));
@@ -622,9 +637,15 @@ async function getWbCampaigns(credentials, bounds, previousScan, days, mainPlace
   const advertisingDays = complete
     ? Object.fromEntries(reportDays.map((day) => [day, campaignDay(observedCampaigns, day)])) : {};
   return {
-    campaigns, advertisingDays, scan: { key: scanKey, cursor: cursor >= eligible.length ? 0 : cursor, entries, start, end, days: reportDays, retryAt, complete },
+    campaigns, advertisingDays,
+    scan: { placementsKey, entries, rejected: [...rejected], rejection, pending, start, end, days: reportDays, retryAt, recheckAt, complete },
     overviewComplete: complete, records: campaigns.length,
-    message: `РК: ${campaigns.length}; расходы подтверждены для ${verified} из ${eligible.length}. ${failure}`.trim()
+    message: [
+      `РК: ${campaigns.length}; проверено ${checked} из ${eligible.length}, расходы подтверждены для ${verified}.`,
+      checked > verified && `WB не передал подтверждённые расходы для ${checked - verified} проверенных РК.`,
+      rejected.size && `WB отклонил запросы по ${rejected.size} РК (${rejection}).`,
+      pending && failure
+    ].filter(Boolean).join(" ")
   };
 }
 
