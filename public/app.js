@@ -1,4 +1,4 @@
-const state = { dashboard: null, view: "overview", actionFilter: "active", productQuery: "", contentQuery: "", contentStatus: "all", contentLimit: 30, marketFilter: "all", marketScore: 0, marketQuery: "", marketMode: "fit", marketWatchOnly: false, scenarioCandidateId: null, competitorId: null };
+const state = { dashboard: null, view: "overview", actionFilter: "active", productQuery: "", contentQuery: "", contentStatus: "all", contentLimit: 30, marketFilter: "all", marketScore: 0, marketQuery: "", marketMode: "fit", marketWatchOnly: false, scenarioCandidateId: null, competitorId: null, wbAccount: "all", wbCategory: "all" };
 
 const $ = (selector) => document.querySelector(selector);
 const $$ = (selector) => [...document.querySelectorAll(selector)];
@@ -52,15 +52,15 @@ function renderAll() {
   $("#nav-action-count").textContent = data.summary.activeActions;
   $("#nav-agent-count").textContent = data.agents.filter((agent) => agent.enabled).length;
   $("#nav-market-count").textContent = data.marketRadar?.summary?.priority || 0;
-  $("#nav-competitor-count").textContent = data.operations?.competitors?.length || 0;
-  $("#nav-journal-count").textContent = data.activity?.length || 0;
   renderActiveUser();
   renderHero();
+  renderWbMonitoring();
   renderKpis();
   renderMarketplaceSummary();
   renderRevenueChart();
   renderFocus();
   renderStock();
+  renderStockViews();
   renderWorkplaces();
   renderAgents();
   renderAssistantChat();
@@ -72,6 +72,7 @@ function renderAll() {
   renderConnections();
   renderSystem();
   renderJournal();
+  renderNotifications();
   renderCompetitors();
   renderFinance();
   renderSupply();
@@ -79,6 +80,97 @@ function renderAll() {
   renderDailyReport();
   renderReconciliation();
   renderPermissionState();
+}
+
+function renderStockViews() {
+  const products = state.dashboard.products || [];
+  const excess = state.dashboard.dailyBrief?.excessStock || [];
+  const hasWms = products.some((product) => product.stockSources?.wms !== undefined);
+  const hasSelSup = products.some((product) => product.stockSources?.selsup !== undefined);
+  const stockSummary = $("#stock-source-summary");
+  if (stockSummary) {
+    stockSummary.innerHTML = [
+      ["WB", `${products.length} SKU`],
+      ["WMS", hasWms ? "подключён" : "нет источника"],
+      ["SelSup", hasSelSup ? "подключён" : "нет источника"],
+      ["Расхождения", "—"]
+    ].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  }
+  const stockTable = $("#stock-reconciliation-table");
+  if (stockTable) {
+    stockTable.innerHTML = products.map((product) => {
+      const wms = product.stockSources?.wms;
+      const selsup = product.stockSources?.selsup;
+      return `<tr><td class="product-cell"><strong>${escapeHtml(product.sku)}</strong><span>${escapeHtml(product.name)}</span></td><td>${escapeHtml(product.content?.category || product.category || "Без категории")}</td><td>${number.format(product.stock)} шт.</td><td>${wms === undefined ? "нет источника" : `${number.format(wms)} шт.`}</td><td>${selsup === undefined ? "нет источника" : `${number.format(selsup)} шт.`}</td><td><span class="metric-status ${wms === undefined || selsup === undefined ? "warn" : ""}">${wms === undefined || selsup === undefined ? "неполная сверка" : "сверено"}</span></td></tr>`;
+    }).join("") || `<tr><td colspan="6">Остатки не загружены.</td></tr>`;
+  }
+  const excessSummary = $("#excess-stock-summary");
+  if (excessSummary) {
+    excessSummary.innerHTML = [["Артикулов", excess.length], ["Остаток", `${number.format(excess.reduce((sum, item) => sum + Number(item.stock || 0), 0))} шт.`], ["Порог", "> 60 дней"], ["Источник", "текущий срез"]].map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  }
+  const excessTable = $("#excess-stock-table");
+  if (excessTable) {
+    excessTable.innerHTML = excess.map((item) => `<tr><td class="product-cell"><strong>${escapeHtml(item.sku)}</strong><span>${escapeHtml(item.name)}</span></td><td>${escapeHtml(item.category || "Без категории")}</td><td>${escapeHtml(item.account || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td><span class="metric-status warn">${number.format(item.coverageDays)} дней</span></td></tr>`).join("") || `<tr><td colspan="5">Избыточных остатков не найдено.</td></tr>`;
+  }
+}
+
+function renderNotifications() {
+  const list = $("#notifications-list");
+  if (!list) return;
+  const events = (state.dashboard.activity || []).slice(0, 30);
+  list.innerHTML = events.length ? events.map((event) => `<div class="activity-item"><div><strong>${escapeHtml(event.title || event.action || "Системное событие")}</strong><span>${escapeHtml(event.description || event.status || "Обновление данных")}</span></div><time>${formatDate(event.createdAt || event.timestamp)}</time></div>`).join("") : `<div class="empty-state">Уведомлений пока нет.</div>`;
+}
+
+function renderWbMonitoring() {
+  const data = state.dashboard;
+  const products = (data.products || []).filter((item) => item.marketplace === "wildberries");
+  const campaigns = (data.campaigns || []).filter((item) => item.marketplace === "wildberries");
+  const connections = (data.connections || []).filter((item) => item.marketplace === "wildberries");
+  const accountNames = new Map(connections.map((item) => [item.id, item.accountName || item.label || item.id]));
+  const accountFilter = $("#wb-account-filter");
+  const categoryFilter = $("#wb-category-filter");
+  const categories = [...new Set(products.map((item) => item.content?.category || item.category || "Без категории"))].sort((a, b) => a.localeCompare(b, "ru"));
+  const accounts = [...new Set(products.map((item) => item.accountId).filter(Boolean))];
+  if (accountFilter) {
+    accountFilter.innerHTML = `<option value="all">Все кабинеты</option>${accounts.map((id) => `<option value="${escapeHtml(id)}">${escapeHtml(accountNames.get(id) || id)}</option>`).join("")}`;
+    accountFilter.value = accounts.includes(state.wbAccount) ? state.wbAccount : "all";
+  }
+  if (categoryFilter) {
+    categoryFilter.innerHTML = `<option value="all">Все категории</option>${categories.map((item) => `<option value="${escapeHtml(item)}">${escapeHtml(item)}</option>`).join("")}`;
+    categoryFilter.value = categories.includes(state.wbCategory) ? state.wbCategory : "all";
+  }
+  const filtered = products.filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || (item.content?.category || item.category || "Без категории") === state.wbCategory));
+  const productKeys = new Set(filtered.map((item) => `${item.accountId}:${item.sku}`));
+  const filteredCampaigns = campaigns.filter((item) => state.wbAccount === "all" || item.accountId === state.wbAccount).filter((item) => {
+    if (state.wbCategory === "all") return true;
+    return productKeys.has(`${item.accountId}:${item.sku}`);
+  });
+  const profitability = data.profitability?.products || [];
+  const profitByKey = new Map(profitability.map((item) => [`${item.accountId}:${item.sku}`, item]));
+  const sum = (field, previous = false) => filtered.reduce((total, item) => total + Number(item[previous ? "previous" : "current"]?.[field] || 0), 0);
+  const adSpend = filteredCampaigns.reduce((total, item) => total + Number(item.spend || 0), 0);
+  const revenue = sum("revenue");
+  const orderRevenue = filtered.reduce((total, item) => total + Number(item.current?.orders || 0) * Number(item.price || 0), 0);
+  const profit = filtered.reduce((total, item) => total + Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0), 0);
+  const kpis = [["Заказы, шт.", sum("orders")], ["Продажи, шт.", sum("sales")], ["Продажи, ₽", money.format(revenue)], ["ДРР в заказы", orderRevenue ? `${number.format(adSpend / orderRevenue * 100)}%` : "н/д"], ["ДРР в продажи", revenue ? `${number.format(adSpend / revenue * 100)}%` : "н/д"], ["Реклама, ₽", money.format(adSpend)], ["Маржа, ₽", money.format(profit)], ["Маржа, %", revenue ? `${number.format(profit / revenue * 100)}%` : "н/д"]];
+  $("#wb-kpis").innerHTML = kpis.map(([label, value]) => `<div class="ad-mini"><span>${label}</span><strong>${value}</strong></div>`).join("");
+  $("#wb-monitoring-period").textContent = data.meta?.periodLabel || "Текущий период";
+  const byCategory = new Map();
+  for (const item of filtered) {
+    const name = item.content?.category || item.category || "Без категории";
+    const row = byCategory.get(name) || { name, orders: 0, sales: 0, revenue: 0, orderRevenue: 0, stock: 0, adSpend: 0, profit: 0 };
+    row.orders += Number(item.current?.orders || 0); row.sales += Number(item.current?.sales || 0); row.revenue += Number(item.current?.revenue || 0); row.orderRevenue += Number(item.current?.orders || 0) * Number(item.price || 0); row.stock += Number(item.stock || 0); row.profit += Number(profitByKey.get(`${item.accountId}:${item.sku}`)?.profit || 0); byCategory.set(name, row);
+  }
+  for (const campaign of filteredCampaigns) {
+    const product = filtered.find((item) => item.accountId === campaign.accountId && String(item.sku) === String(campaign.sku));
+    const name = product?.content?.category || product?.category || "Без категории";
+    if (byCategory.has(name)) byCategory.get(name).adSpend += Number(campaign.spend || 0);
+  }
+  $("#wb-categories").innerHTML = [...byCategory.values()].sort((a, b) => b.revenue - a.revenue).map((row) => `<tr><td><strong>${escapeHtml(row.name)}</strong></td><td>${number.format(row.orders)}<small>${money.format(row.orderRevenue)}</small></td><td>${number.format(row.sales)}<small>${money.format(row.revenue)}</small></td><td>${row.orderRevenue ? number.format(row.adSpend / row.orderRevenue * 100) : "н/д"}% / ${row.revenue ? number.format(row.adSpend / row.revenue * 100) : "н/д"}%</td><td>${money.format(row.adSpend)}</td><td>${money.format(row.profit)}<small>${row.revenue ? number.format(row.profit / row.revenue * 100) : "н/д"}%</small></td><td>${number.format(row.stock)} шт.</td></tr>`).join("") || `<tr><td colspan="7">Данных WB пока нет.</td></tr>`;
+  const alerts = filteredCampaigns.filter((item) => item.metrics?.drr !== null && item.metrics?.drr > Number(data.settings?.targetDrr || 14));
+  $("#wb-campaign-alerts").innerHTML = alerts.length ? alerts.map((item) => `<div class="wb-alert"><strong>${escapeHtml(item.name)}</strong><span>${escapeHtml(item.id)} · ДРР ${number.format(item.metrics.drr)}% · расход ${money.format(item.spend)}</span></div>`).join("") : `<p class="empty-state">Превышений по доступным данным нет.</p>`;
+  const excess = (data.dailyBrief?.excessStock || []).filter((item) => (state.wbAccount === "all" || item.accountId === state.wbAccount) && (state.wbCategory === "all" || item.category === state.wbCategory));
+  $("#wb-stock").innerHTML = excess.map((item) => `<tr><td>${escapeHtml(item.category)}</td><td>${escapeHtml(item.sku)}</td><td>${escapeHtml(accountNames.get(item.accountId) || item.accountId || "—")}</td><td>${number.format(item.stock)} шт.</td><td class="${item.coverageDays > 60 ? "negative" : ""}">${number.format(item.coverageDays)} дней</td></tr>`).join("") || `<tr><td colspan="5">Излишки не выявлены или источник остатков недоступен.</td></tr>`;
 }
 
 function renderAssistantChat() {
@@ -741,30 +833,6 @@ function renderSystem() {
   $("#max-price-change").value = policy.maxPriceChangePercent || 10;
   $("#max-ad-spend").value = policy.maxDailyAdSpend || 5000;
   $("#system-status").innerHTML = `<div><span>Последний полный цикл</span><strong>${formatDate(automation.lastCycleAt)}</strong></div><div><span>Следующая проверка</span><strong>${automation.enabled === false ? "приостановлена" : formatDate(automation.nextCycleAt)}</strong></div><div><span>Внешняя запись</span><strong>${policy.enabled ? "разрешена в пределах политики" : "выключена · безопасный режим"}</strong></div>`;
-  const operations = state.dashboard.operations || {};
-  const alerts = operations.alerts || {};
-  const stats = operations.recommendationStats || {};
-  $("#operations-summary").innerHTML = [
-    ["Дневных срезов", operations.dailySnapshots?.length || 0],
-    ["Конкурентов", operations.competitors?.length || 0],
-    ["Запусков", operations.launches?.length || 0],
-    ["Поставщиков", operations.suppliers?.length || 0],
-    ["Готово к отгрузке", operations.readyToShip?.length || 0],
-    ["Документов на контроль", alerts.expiringDocuments || 0],
-    ["Рекомендаций ожидают решения", stats.pending || 0],
-    ["Отслежено результатов", stats.tracked || 0],
-    ["Точность по факту", stats.accuracy === null || stats.accuracy === undefined ? "нет базы" : `${stats.accuracy}%`]
-  ].map(([label, value]) => `<div class="stat-card"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong></div>`).join("");
-  const list = (items, label, field = "name") => (items || []).slice(0, 5).map((item) => `<span class="capability ok">${escapeHtml(item[field] || item.title || item.id)}${item.status ? ` · ${escapeHtml(item.status)}` : ""}</span>`).join(" ") || `<span class="muted-copy">нет записей</span>`;
-  $("#operations-lists").innerHTML = `<div><strong>Конкуренты:</strong> ${list(operations.competitors)}</div><div><strong>Запуски:</strong> ${list(operations.launches)}</div><div><strong>Поставщики:</strong> ${list(operations.suppliers)}</div><div><strong>Документы:</strong> ${list(operations.complianceDocuments, "", "title")}</div><div><strong>Готово к отгрузке:</strong> ${list(operations.readyToShip, "", "sku")}</div>`;
-  const submitOperation = async (form, resource, body) => {
-    try { state.dashboard = await api(`/api/operations/${resource}`, { method: "POST", body: JSON.stringify(body) }); form.reset(); renderAll(); showToast("Запись сохранена"); }
-    catch (error) { showToast(error.message, "error"); }
-  };
-  $("#operations-competitor-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "competitors", { name: $("#operations-competitor-name").value.trim(), url: $("#operations-competitor-url").value.trim(), price: Number($("#operations-competitor-price").value) || null }); };
-  $("#launch-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "launches", { name: $("#launch-name").value.trim(), budget: Number($("#launch-budget").value) || 0, status: $("#launch-status").value }); };
-  $("#supplier-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "suppliers", { name: $("#supplier-name").value.trim(), contact: $("#supplier-contact").value.trim(), moq: Number($("#supplier-moq").value) || 0 }); };
-  $("#compliance-form").onsubmit = (event) => { event.preventDefault(); submitOperation(event.currentTarget, "compliance", { title: $("#compliance-title").value.trim(), expiresAt: $("#compliance-expires").value || null, sku: $("#compliance-sku").value.trim() }); };
   const notifications = state.dashboard.notifications || {};
   $("#telegram-status").textContent = state.dashboard.integrations.telegram.connected ? `подключён ${state.dashboard.integrations.telegram.chatHint || ""}` : "не подключён";
   $("#telegram-urgent").checked = notifications.notifyUrgent !== false;
@@ -797,9 +865,6 @@ function renderSystem() {
   const executions = state.dashboard.executions || [];
   $("#execution-list").innerHTML = executions.length ? executions.map((execution) => { const simulated = execution.result?.type === "simulated_external"; return `<div class="execution-row"><span class="execution-state ${execution.status} ${simulated ? "simulated" : ""}">${execution.status === "rolled_back" ? "Отменено" : simulated ? "Симуляция" : "Выполнено"}</span><div><strong>${escapeHtml(execution.title)}</strong><p>${escapeHtml(execution.operation?.type || "operation")} · ${formatDate(execution.executedAt)}${simulated ? " · на маркетплейс не отправлялось" : ""}</p></div>${execution.rollback && !execution.rolledBackAt && hasPermission("execute") ? `<button class="small-button" data-rollback="${escapeHtml(execution.id)}">Откатить</button>` : ""}</div>`; }).join("") : `<div class="empty-state">Исполненных операций пока нет.</div>`;
   $$('[data-rollback]').forEach((button) => button.addEventListener("click", () => rollbackExecutionRequest(button.dataset.rollback)));
-  const fieldLabels = { price: "Цена", name: "Название", photosCount: "Количество фото", descriptionLength: "Длина описания", status: "Статус РК", bid: "Ставка", basketPrice: "Цена корзины" };
-  const journal = state.dashboard.changeJournal || [];
-  $("#change-journal-list").innerHTML = journal.length ? journal.map((entry) => `<div class="execution-row"><span class="execution-state simulated">${entry.entityType === "campaign" ? "РК" : "SKU"}</span><div><strong>${escapeHtml(entry.entityName || entry.entityId)} · ${escapeHtml(fieldLabels[entry.field] || entry.field)}</strong><p>${escapeHtml(String(entry.before))} → ${escapeHtml(String(entry.after))} · ${formatDate(entry.at)} · ${escapeHtml(entry.source || "синхронизация")}</p></div></div>`).join("") : `<div class="empty-state">Изменений между синхронизациями пока не обнаружено.</div>`;
   const trackers = state.dashboard.competitorTrackers || [];
   $("#competitor-list").innerHTML = trackers.length ? trackers.map((tracker) => `<div class="execution-row"><span class="execution-state ${tracker.status === "ok" ? "" : tracker.status === "unavailable" ? "rolled_back" : "simulated"}">${tracker.marketplace === "ozon" ? "Ozon" : "WB"}</span><div><strong>${escapeHtml(tracker.name)}</strong><p>${tracker.currentPrice ? `${money.format(tracker.currentPrice)}${tracker.priceChangePercent === null || tracker.priceChangePercent === undefined ? "" : ` · ${tracker.priceChangePercent >= 0 ? "+" : ""}${number.format(tracker.priceChangePercent)}%`}` : "Цена не получена"} · ${tracker.lastCheckedAt ? formatDate(tracker.lastCheckedAt) : "не проверялся"}${tracker.lastError ? ` · ${escapeHtml(tracker.lastError)}` : ""}</p><a href="${escapeHtml(tracker.url)}" target="_blank" rel="noopener noreferrer">Открыть карточку</a></div><button class="small-button" data-remove-competitor="${escapeHtml(tracker.id)}">Удалить</button></div>`).join("") : `<div class="empty-state">Конкуренты ещё не добавлены.</div>`;
   $$('[data-remove-competitor]').forEach((button) => button.addEventListener("click", () => removeCompetitor(button.dataset.removeCompetitor)));
@@ -1161,7 +1226,7 @@ function switchView(view) {
   state.view = view;
   $$(".view").forEach((section) => section.classList.toggle("active", section.id === `view-${view}`));
   $$(".nav-item").forEach((button) => button.classList.toggle("active", button.dataset.view === view));
-  const titles = { overview: "Центр управления", agents: "Профессиональный менеджер", products: "Товары", ads: "Реклама и рекламные настройки", supply: "Поставки", communications: "Отзывы", competitors: "Конкуренты", journal: "Журнал работы", connections: "Подключения", system: "ИИ и уведомления" };
+  const titles = { overview: "Общая сводка", products: "Категории", stock: "Остатки", ads: "Реклама", supply: "Поставки", "excess-stock": "Избыточный сток", finance: "Финансовая сверка", notifications: "Уведомления", system: "Настройки" };
   $("#page-title").textContent = titles[view];
   $("#sidebar").classList.remove("open");
   window.scrollTo({ top: 0, behavior: "smooth" });
@@ -1243,17 +1308,27 @@ async function importReadyToShipExcel(file) {
 }
 
 function bindEvents() {
-  const connectionServices = $("#connection-services");
-  if (connectionServices) {
+  const settingsGrid = $("#view-system .system-grid");
+  if (settingsGrid) {
+    const connectionIntro = $("#view-connections .section-intro");
+    const connectionSummary = $("#connections-summary");
+    const connectionList = $("#connections-list");
+    const securityNote = $("#view-connections .security-note");
+    if (connectionIntro) settingsGrid.append(connectionIntro);
+    if (connectionSummary) settingsGrid.append(connectionSummary);
+    if (connectionList) settingsGrid.append(connectionList);
+    if (securityNote) settingsGrid.append(securityNote);
     const telegramPanel = $("#telegram-form")?.closest("article");
     const openAiPanel = $(".ai-settings-panel");
-    if (telegramPanel) connectionServices.append(telegramPanel);
-    if (openAiPanel) connectionServices.append(openAiPanel);
+    if (telegramPanel) settingsGrid.append(telegramPanel);
+    if (openAiPanel) settingsGrid.append(openAiPanel);
   }
   $$(".nav-item").forEach((button) => button.addEventListener("click", () => switchView(button.dataset.view)));
   $("#menu-button").addEventListener("click", () => $("#sidebar").classList.toggle("open"));
   $("#active-user-select").addEventListener("change", (event) => switchUser(event.target.value));
   $("#refresh-button").addEventListener("click", () => loadDashboard(false).then(() => showToast("Данные обновлены")));
+  $("#wb-account-filter").addEventListener("change", (event) => { state.wbAccount = event.target.value; renderWbMonitoring(); });
+  $("#wb-category-filter").addEventListener("change", (event) => { state.wbCategory = event.target.value; renderWbMonitoring(); });
   $("#summary-settings-form").addEventListener("submit", saveSummarySettings);
   $("#ads-settings-toggle").addEventListener("click", () => {
     const panel = $("#ads-settings-panel");
@@ -1281,8 +1356,6 @@ function bindEvents() {
   $("#discover-market").addEventListener("click", discoverMarketNiches);
   $("#import-market-file").addEventListener("click", () => $("#market-file-input").click());
   $("#market-file-input").addEventListener("change", (event) => importMarketObservations(event.target.files[0]));
-  $("#import-competitors").addEventListener("click", () => $("#competitor-file").click());
-  $("#competitor-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#competitor-page-import").addEventListener("click", () => $("#competitor-page-file").click());
   $("#competitor-page-file").addEventListener("change", (event) => importCompetitorsExcel(event.target.files[0]));
   $("#check-competitors-page").addEventListener("click", checkCompetitors);
@@ -1293,8 +1366,6 @@ function bindEvents() {
       event.currentTarget.reset(); renderAll(); showToast("Конкурент добавлен");
     } catch (error) { showToast(error.message, "error"); }
   });
-  $("#import-ready-to-ship").addEventListener("click", () => $("#ready-to-ship-file").click());
-  $("#ready-to-ship-file").addEventListener("change", (event) => importReadyToShipExcel(event.target.files[0]));
   $("#download-market-template").addEventListener("click", downloadMarketTemplate);
   $("#clear-market-demo").addEventListener("click", clearMarketDemo);
   $("#scenario-candidate").addEventListener("change", (event) => setScenarioCandidate(event.target.value));

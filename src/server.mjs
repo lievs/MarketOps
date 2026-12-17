@@ -2,7 +2,7 @@ import http from "node:http";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readFile } from "node:fs/promises";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID, timingSafeEqual } from "node:crypto";
 import { analyzeState } from "./analytics.mjs";
 import { buildAgentView } from "./agents.mjs";
 import { importProductRows } from "./importer.mjs";
@@ -43,6 +43,15 @@ const contentTypes = {
 function sendJson(response, status, body) {
   response.writeHead(status, { "Content-Type": contentTypes[".json"], "Cache-Control": "no-store" });
   response.end(JSON.stringify(body));
+}
+
+function bridgeSecretMatches(request) {
+  const expected = String(process.env.TELEGRAM_BRIDGE_SECRET || "");
+  const received = String(request.headers["x-marketops-bridge-secret"] || "");
+  if (!expected || !received) return false;
+  const expectedBuffer = Buffer.from(expected);
+  const receivedBuffer = Buffer.from(received);
+  return expectedBuffer.length === receivedBuffer.length && timingSafeEqual(expectedBuffer, receivedBuffer);
 }
 
 function dashboardPayload() {
@@ -387,6 +396,14 @@ async function persistAgentAiAnalysis(result) {
 async function handleApi(request, response, pathname) {
   if (request.method === "GET" && pathname === "/api/health") {
     return sendJson(response, 200, { status: "ok", service: "marketplace-operations-center" });
+  }
+  if (request.method === "GET" && pathname === "/api/telegram/brief") {
+    if (!process.env.TELEGRAM_BRIDGE_SECRET) return sendJson(response, 503, { error: "Telegram bridge не настроен на сервере." });
+    if (!bridgeSecretMatches(request)) return sendJson(response, 401, { error: "Недействительный bridge secret." });
+    const brief = dashboardPayload().dailyBrief;
+    const text = formatDailyBrief(brief);
+    const fingerprint = createHash("sha256").update(text).digest("hex");
+    return sendJson(response, 200, { title: brief.title, generatedAt: brief.generatedAt, fingerprint, text });
   }
   if (request.method === "GET" && pathname === "/api/dashboard") {
     return sendJson(response, 200, dashboardPayload());

@@ -11,23 +11,23 @@
     <div class="app-shell">
       <aside class="sidebar" id="sidebar">
         <div class="brand">
-          <div class="brand-mark" aria-hidden="true">M</div>
+          <div class="brand-mark" aria-hidden="true">▦</div>
           <div>
-            <strong>MarketOps</strong>
+            <strong>WB Аналитика</strong>
             <span>Операционный кабинет</span>
           </div>
         </div>
 
         <nav class="nav" aria-label="Основная навигация">
-          <button class="nav-item active" data-view="overview"><span class="nav-icon">⌂</span>Сводка</button>
-          <button class="nav-item" data-view="products"><span class="nav-icon">□</span>Товары</button>
-          <button class="nav-item" data-view="ads"><span class="nav-icon">◎</span>Реклама</button>
-          <button class="nav-item" data-view="supply"><span class="nav-icon">▦</span>Поставки</button>
-          <button class="nav-item" data-view="communications"><span class="nav-icon">●</span>Отзывы</button>
-          <button class="nav-item" data-view="competitors"><span class="nav-icon">◉</span>Конкуренты <span class="nav-count" id="nav-competitor-count">0</span></button>
-          <button class="nav-item" data-view="journal"><span class="nav-icon">▤</span>Журнал работы <span class="nav-count" id="nav-journal-count">0</span></button>
-          <button class="nav-item" data-view="connections"><span class="nav-icon">⛓</span>Подключения</button>
-          <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span>ИИ и уведомления</button>
+          <button class="nav-item active" data-view="overview"><span class="nav-icon">▥</span><span class="nav-copy"><strong>Общая сводка</strong><small>Все кабинеты</small></span></button>
+          <button class="nav-item" data-view="ads"><span class="nav-icon">⌁</span><span class="nav-copy"><strong>Реклама</strong><small>Контроль РК и ДРР</small></span></button>
+          <button class="nav-item" data-view="products"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Категории</strong><small>Динамика показателей</small></span></button>
+          <button class="nav-item" data-view="stock"><span class="nav-icon">◇</span><span class="nav-copy"><strong>Остатки</strong><small>Сверка WB / WMS / SelSup</small></span></button>
+          <button class="nav-item" data-view="supply"><span class="nav-icon">▱</span><span class="nav-copy"><strong>Поставки</strong><small>Потребность и прогноз</small></span></button>
+          <button class="nav-item" data-view="excess-stock"><span class="nav-icon">▤</span><span class="nav-copy"><strong>Избыточный сток</strong><small>Запасы более 60 дней</small></span></button>
+          <button class="nav-item" data-view="finance"><span class="nav-icon">▣</span><span class="nav-copy"><strong>Финансовая сверка</strong><small>Акты и расхождения</small></span></button>
+          <button class="nav-item" data-view="notifications"><span class="nav-icon">♧</span><span class="nav-copy"><strong>Уведомления</strong><small>История оповещений</small></span></button>
+          <button class="nav-item" data-view="system"><span class="nav-icon">⚙</span><span class="nav-copy"><strong>Настройки</strong><small>Лимиты и получатели</small></span></button>
         </nav>
 
         <div class="sidebar-footer">
@@ -103,6 +103,38 @@
                 <p class="panel-copy">Показатели рассчитываются по подключённым кабинетам и настройкам ниже. Система собирает факты, отмечает отклонения и готовит решения к согласованию.</p><span id="workplaces" hidden></span>
               </article>
             </div>
+          </section>
+
+          <section class="view" id="view-wb-monitoring">
+            <div class="section-intro">
+              <div><span class="eyebrow">Wildberries / контроль кабинетов</span><h2>WB мониторинг</h2><p>Единый срез заказов, продаж, рекламы, маржинальности и остатков по подключённым кабинетам.</p></div>
+              <div class="header-actions"><span class="period-chip" id="wb-monitoring-period">—</span></div>
+            </div>
+            <article class="panel wb-monitoring-filters">
+              <div class="panel-header"><div><span class="eyebrow">Фильтры</span><h2>Область отчёта</h2></div><span class="period-chip">пустые данные не заменяются нулём</span></div>
+              <div class="inline-settings">
+                <label>Кабинет<select id="wb-account-filter"><option value="all">Все кабинеты</option></select></label>
+                <label>Категория<select id="wb-category-filter"><option value="all">Все категории</option></select></label>
+              </div>
+            </article>
+            <div class="ad-summary wb-monitoring-kpis" id="wb-kpis"></div>
+            <div class="dashboard-grid wb-monitoring-grid">
+              <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Продажи и экономика</span><h2>По категориям</h2></div></div><div class="table-scroll"><table><thead><tr><th>Категория</th><th>Заказы, шт./₽</th><th>Продажи, шт./₽</th><th>ДРР заказов / продаж</th><th>Реклама</th><th>Маржа</th><th>Остаток</th></tr></thead><tbody id="wb-categories"></tbody></table></div></article>
+              <article class="panel"><div class="panel-header"><div><span class="eyebrow">Контроль рекламы</span><h2>Отклонения</h2></div></div><div id="wb-campaign-alerts"></div></article>
+              <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Запасы</span><h2>Покрытие более 60 дней</h2></div></div><div class="table-scroll"><table><thead><tr><th>Категория</th><th>Артикул</th><th>Кабинет</th><th>Остаток</th><th>Покрытие</th></tr></thead><tbody id="wb-stock"></tbody></table></div></article>
+            </div>
+          </section>
+
+          <section class="view" id="view-stock">
+            <div class="section-intro"><div><span class="eyebrow">WB / WMS / SelSup</span><h2>Остатки</h2><p>Сверка доступных остатков по артикулам. Недоступные источники явно отмечаются без подстановки вымышленных значений.</p></div></div>
+            <div class="ad-summary" id="stock-source-summary"></div>
+            <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Артикул</th><th>Категория</th><th>WB</th><th>WMS</th><th>SelSup</th><th>Статус</th></tr></thead><tbody id="stock-reconciliation-table"></tbody></table></div></div>
+          </section>
+
+          <section class="view" id="view-excess-stock">
+            <div class="section-intro"><div><span class="eyebrow">Контроль запасов</span><h2>Избыточный сток</h2><p>Артикулы с покрытием свыше 60 дней по доступным данным продаж и остатков.</p></div></div>
+            <div class="ad-summary" id="excess-stock-summary"></div>
+            <div class="table-card"><div class="table-scroll"><table><thead><tr><th>Артикул</th><th>Категория</th><th>Кабинет</th><th>Остаток</th><th>Покрытие</th></tr></thead><tbody id="excess-stock-table"></tbody></table></div></div>
           </section>
 
           <section class="view" id="view-agents" hidden>
@@ -347,6 +379,11 @@
             <article class="panel panel-wide"><div class="panel-header"><div><span class="eyebrow">Изменения API</span><h2>Было → стало</h2></div><span class="period-chip">снимки кабинета</span></div><div class="execution-list" id="journal-change-list"></div></article>
           </section>
 
+          <section class="view" id="view-notifications">
+            <div class="section-intro"><div><span class="eyebrow">Контроль событий</span><h2>Уведомления</h2><p>История системных оповещений и результатов автоматических циклов.</p></div></div>
+            <div class="table-card"><div class="activity-list" id="notifications-list"></div></div>
+          </section>
+
           <section class="view" id="view-connections">
             <div class="section-intro">
               <div><span class="eyebrow">Интеграции</span><h2>Кабинеты маркетплейсов</h2><p>Подключения можно временно выключать без удаления ключей. Секреты хранятся локально в зашифрованном виде.</p></div>
@@ -364,19 +401,6 @@
               <button class="primary-button" id="run-system">Запустить полный цикл</button>
             </div>
             <div class="system-grid">
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Операционный контур</span><h2>Запуски, конкуренты и контроль результата</h2></div><span class="period-chip">только рекомендации</span></div>
-                <div id="operations-summary" class="ad-summary"></div>
-                <p class="panel-copy">Здесь сохраняются дневные срезы, ручные наблюдения конкурентов, запуски товаров, поставщики, документы и план/факт рекомендаций. Изменения в кабинетах автоматически не выполняются.</p>
-                <div class="operation-forms">
-                  <form id="operations-competitor-form" class="inline-settings"><strong>Наблюдение конкурента</strong><input id="operations-competitor-name" placeholder="Название / продавец" required><input id="operations-competitor-url" placeholder="Ссылка на карточку"><input id="operations-competitor-price" type="number" min="0" placeholder="Цена"><button class="secondary-button" type="submit">Добавить</button><input id="competitor-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" type="button" id="import-competitors">Импорт Excel</button></form>
-                  <form id="launch-form" class="inline-settings"><strong>Запуск товара</strong><input id="launch-name" placeholder="Товар / гипотеза" required><input id="launch-budget" type="number" min="0" placeholder="Бюджет"><select id="launch-status"><option value="idea">Идея</option><option value="validation">Проверка</option><option value="sample">Образец</option><option value="test-batch">Тестовая партия</option></select><button class="secondary-button" type="submit">Добавить</button></form>
-                  <form id="supplier-form" class="inline-settings"><strong>Поставщик</strong><input id="supplier-name" placeholder="Название" required><input id="supplier-contact" placeholder="Контакт"><input id="supplier-moq" type="number" min="0" placeholder="MOQ"><button class="secondary-button" type="submit">Добавить</button></form>
-                  <form id="compliance-form" class="inline-settings"><strong>Документ</strong><input id="compliance-title" placeholder="Сертификат / декларация" required><input id="compliance-expires" type="date"><input id="compliance-sku" placeholder="Артикул"><button class="secondary-button" type="submit">Добавить</button></form>
-                  <div class="inline-settings"><strong>Готово к отгрузке</strong><input id="ready-to-ship-file" type="file" accept=".xlsx,.xls" hidden><button class="secondary-button" type="button" id="import-ready-to-ship">Импорт Excel</button></div>
-                </div>
-                <div id="operations-lists" class="panel-copy"></div>
-              </article>
               <article class="panel">
                 <div class="panel-header"><div><span class="eyebrow">Расписание</span><h2>Фоновая работа</h2></div><label class="switch"><input id="automation-enabled" type="checkbox"><span class="switch-track"></span></label></div>
                 <form id="automation-form" class="settings-form">
@@ -447,10 +471,6 @@
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Контроль изменений</span><h2>Журнал исполнений</h2></div><span class="period-chip">с поддержкой отката</span></div>
                 <div class="execution-list" id="execution-list"></div>
-              </article>
-              <article class="panel panel-wide">
-                <div class="panel-header"><div><span class="eyebrow">Снимки API</span><h2>Изменения в кабинетах</h2></div><span class="period-chip">было → стало</span></div>
-                <div class="execution-list" id="change-journal-list"></div>
               </article>
               <article class="panel panel-wide">
                 <div class="panel-header"><div><span class="eyebrow">Рынок</span><h2>Мониторинг конкурентов</h2></div><button class="secondary-button" id="check-competitors">Проверить сейчас</button></div>

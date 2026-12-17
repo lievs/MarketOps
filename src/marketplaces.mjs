@@ -353,7 +353,9 @@ async function getWbCampaigns(credentials, bounds) {
   const rows = [];
   let next = "";
   for (let page = 0; page < 20; page += 1) {
-    const params = new URLSearchParams({ statuses: "4,7,9,11", limit: "100" });
+    // WB currently validates V3GetAdvertsParams.limit with a maximum of 50.
+    // Keep pagination explicit so a large account is still fully traversed.
+    const params = new URLSearchParams({ statuses: "4,7,9,11", limit: "50" });
     if (next) params.set("next", next);
     const body = await requestJson(`https://advert-api.wildberries.ru/api/advert/v3/adverts?${params}`, { method: "GET", headers: wbHeaders(credentials) });
     rows.push(...(body.adverts || []));
