@@ -3,7 +3,7 @@ from datetime import date, datetime, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from zoneinfo import ZoneInfo
 
-from .store import records
+from .store import get, records
 from .wb_reports import covers, daily_operations, finance_report, wb_ads_for_days
 from .wb_data import stream_statuses
 
@@ -113,6 +113,16 @@ async def pulse(db, cabinet, day, category=None):
     ads, finance = await wb_totals(db, cabinet, previous_day, day)
     a = apply_wb_totals(aggregate(current), ads.get(str(day)), finance.get(str(day)))
     b = apply_wb_totals(aggregate(previous), ads.get(str(previous_day)), finance.get(str(previous_day)))
+    source_issues = {}
+    if cabinet.marketplace == "wildberries" and not cabinet.demo:
+        for report_day, totals in ((day, a), (previous_day, b)):
+            if totals["carts"] is None and await get(db, cabinet, "wb_funnel_day", str(report_day)):
+                totals["carts"] = ZERO
+        statuses = await stream_statuses(db, cabinet)
+        for metric, source in (("carts", "funnel"), ("margin_rub", "finance")):
+            if a[metric] is None:
+                status = statuses.get(source, {})
+                source_issues[metric] = status.get("error") or ("no_rows_for_date" if status.get("synced_at") else "pending")
     categories = sorted({row["category"] for row in current + previous if not category or row["category"] == category})
     ads_by_category, finance_by_category = {}, {}
     if cabinet.marketplace == "wildberries" and not cabinet.demo and categories:
@@ -130,7 +140,8 @@ async def pulse(db, cabinet, day, category=None):
         "comparison_date": str(previous_day),
         "timezone": cabinet.timezone,
         "currency": "RUB",
-        "status": period_status(current, a),
+        "status": period_status(current or any(value is not None for value in a.values()), a),
+        "source_issues": source_issues,
         "totals": compare(a, b),
         "categories": [
             {"category_id": name, "metrics": compare(

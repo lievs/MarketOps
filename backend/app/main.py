@@ -15,17 +15,17 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from . import analytics
 from .automation import automation, enqueue
-from .db import Cabinet, Login, ROOT, Record, Session, User, initialize, timestamp
+from .db import Cabinet, CabinetViewer, Login, ROOT, Record, Session, User, initialize, timestamp
 from .demo import seed
 from .finance_balance import balance_statement
 from .finance_load import ACTIVE as LOAD_ACTIVE, KIND as FINANCE_LOAD, MIN_INTERVAL, queue_months, retry_load, run_worker as run_finance_worker
 from .ingest import audit, ingest
-from .models import (Account, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
+from .models import (Account, AccountName, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
                      NotificationPreferences, PriceSample, Rule, TelegramDiscovery, TelegramInput)
 from .notification_content import EVENTS, METRICS, digest_text, enabled, event_for_key, preferences
 from .providers import PROVIDERS, ProviderError, telegram, telegram_read, wb_public_prices
@@ -46,12 +46,13 @@ def cabinet_lock(cabinet_id):
 DEMO_ENABLED = os.getenv("MARKETOPS_DEMO", "1") == "1"
 
 
-def cabinet_view(cabinet):
+def cabinet_view(cabinet, user_id=None):
     return {
         "id": cabinet.id, "name": cabinet.name, "marketplace": cabinet.marketplace, "demo": cabinet.demo,
         "timezone": cabinet.timezone, "status": cabinet.status, "last_sync_at": cabinet.last_sync_at,
         "sync_error": cabinet.sync_error, "currency": "RUB", "ads_sync_interval_minutes": cabinet.interval,
         "digest_time": cabinet.digest_time,
+        "access_role": "owner" if user_id is None or cabinet.owner_id == user_id else "viewer",
         "streams": ["demo"] if cabinet.demo else (
             ["advertising", "bids", *WB_STREAMS, "seller_stocks"] if cabinet.marketplace == "wildberries" else ["catalog"]),
     }
@@ -274,8 +275,10 @@ async def logout(request: Request, user=Depends(current_user)):
 @api.get("/cabinets")
 async def list_cabinets(user=Depends(current_user)):
     async with Session() as db:
-        cabinets = await db.scalars(select(Cabinet).where(Cabinet.owner_id == user.id).order_by(Cabinet.name, Cabinet.id))
-        return {"items": [cabinet_view(item) for item in cabinets]}
+        shared = select(CabinetViewer.cabinet_id).where(CabinetViewer.user_id == user.id)
+        cabinets = await db.scalars(select(Cabinet).where(or_(Cabinet.owner_id == user.id, Cabinet.id.in_(shared)))
+                                   .order_by(Cabinet.name, Cabinet.id))
+        return {"items": [cabinet_view(item, user.id) for item in cabinets]}
 
 
 async def verify_credentials(marketplace, credentials):
@@ -313,10 +316,13 @@ async def scoped(cabinet_id: str, request: Request, user=Depends(current_user)):
     @asynccontextmanager
     async def transaction():
         async with Session.begin() as db:
-            query = select(Cabinet).where(Cabinet.id == cabinet_id, Cabinet.owner_id == user.id)
+            query = select(Cabinet).where(Cabinet.id == cabinet_id)
             cabinet = await db.scalar(query.with_for_update() if write else query)
-            if cabinet is None:
+            if cabinet is None or (cabinet.owner_id != user.id and
+                                   await db.get(CabinetViewer, (cabinet_id, user.id)) is None):
                 raise HTTPException(404, "Кабинет не найден")
+            if write and cabinet.owner_id != user.id:
+                raise HTTPException(403, "Для этого кабинета доступен только просмотр.")
             yield db, cabinet
 
     if write:
@@ -330,10 +336,44 @@ async def scoped(cabinet_id: str, request: Request, user=Depends(current_user)):
 cabinets = APIRouter(prefix="/cabinets/{cabinet_id}", dependencies=[Depends(current_user)])
 
 
+async def owner_scope(context=Depends(scoped), user=Depends(current_user)):
+    if context[1].owner_id != user.id:
+        raise HTTPException(403, "Доступно только владельцу кабинета.")
+    return context
+
+
+@cabinets.get("/viewers")
+async def list_viewers(context=Depends(owner_scope)):
+    db, cabinet = context
+    users = await db.scalars(select(User).join(CabinetViewer, CabinetViewer.user_id == User.id)
+                             .where(CabinetViewer.cabinet_id == cabinet.id).order_by(User.name))
+    return {"items": [{"id": user.id, "name": user.name} for user in users]}
+
+
+@cabinets.post("/viewers", status_code=201)
+async def add_viewer(body: AccountName, context=Depends(owner_scope)):
+    db, cabinet = context
+    user = await db.scalar(select(User).where(User.name == body.name.lower()))
+    if user is None:
+        raise HTTPException(404, "Пользователь с таким логином не зарегистрирован.")
+    if user.id == cabinet.owner_id:
+        raise HTTPException(409, "У владельца уже есть полный доступ.")
+    if await db.get(CabinetViewer, (cabinet.id, user.id)) is None:
+        db.add(CabinetViewer(cabinet_id=cabinet.id, user_id=user.id))
+    return {"id": user.id, "name": user.name}
+
+
+@cabinets.delete("/viewers/{user_id}", status_code=204)
+async def remove_viewer(user_id: str, context=Depends(owner_scope)):
+    row = await context[0].get(CabinetViewer, (context[1].id, user_id))
+    if row:
+        await context[0].delete(row)
+
+
 @cabinets.get("")
 @cabinets.get("/sync-status")
-async def cabinet_detail(context=Depends(scoped)):
-    return cabinet_view(context[1]) | {"stream_statuses": await stream_statuses(*context)}
+async def cabinet_detail(context=Depends(scoped), user=Depends(current_user)):
+    return cabinet_view(context[1], user.id) | {"stream_statuses": await stream_statuses(*context)}
 
 
 @cabinets.put("/credentials/{purpose}")
@@ -828,10 +868,14 @@ async def audit_impact(event_id: str, days: int = Query(7, ge=1, le=30), context
 
 
 @cabinets.get("/notifications")
-async def notifications(context=Depends(scoped)):
+async def notifications(context=Depends(scoped), user=Depends(current_user)):
     rows = await records(*context, "notification")
-    return {"items": sorted((row.payload | {"id": row.key} for row in rows),
-                            key=lambda item: item["created_at"], reverse=True)[:100]}
+    items = sorted((row.payload | {"id": row.key} for row in rows),
+                   key=lambda item: item["created_at"], reverse=True)[:100]
+    if user.id != context[1].owner_id:
+        for item in items:
+            item.pop("chat_id", None)
+    return {"items": items}
 
 
 async def preview_digest(context, settings):
@@ -880,7 +924,7 @@ async def read_telegram(token, method, **params):
 
 
 @cabinets.get("/telegram")
-async def telegram_status(context=Depends(scoped)):
+async def telegram_status(context=Depends(owner_scope)):
     destination = await get(*context, "settings", "telegram")
     return {"chat_id": destination.payload["chat_id"] if destination else None,
             "token_configured": bool(telegram_token(destination)), "digest_time": context[1].digest_time}
@@ -945,7 +989,7 @@ async def chrome_download_page():
     <ol>
       <li>Распакуйте ZIP.</li>
       <li>Откройте <code>chrome://extensions</code> в Chrome и включите режим разработчика.</li>
-      <li>Нажмите «Загрузить распакованное расширение» и выберите папку <code>marketops-chrome</code>.</li>
+      <li>Нажмите «Загрузить распакованное расширение» и выберите распакованную папку с файлом <code>manifest.json</code>.</li>
     </ol>
   </main>
 </body>
@@ -961,7 +1005,7 @@ async def chrome_extension():
     archive = BytesIO()
     with ZipFile(archive, "w", ZIP_DEFLATED) as zip_file:
         for filename in files:
-            zip_file.write(directory / filename, "marketops-chrome/" + filename)
+            zip_file.write(directory / filename, filename)
     return Response(archive.getvalue(), media_type="application/zip",
                     headers={"Content-Disposition": 'attachment; filename="marketops-chrome.zip"'})
 

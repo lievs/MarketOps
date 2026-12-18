@@ -15,8 +15,11 @@ class Input(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 
 
-class Account(Input):
+class AccountName(Input):
     name: Annotated[str, Field(min_length=3, max_length=64, pattern=r"^[a-zA-Z0-9_.-]+$")]
+
+
+class Account(AccountName):
     password: Annotated[str, Field(min_length=10, max_length=200)]
 
 

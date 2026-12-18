@@ -6,6 +6,7 @@ import unittest
 from datetime import date, timedelta
 from unittest.mock import AsyncMock, patch
 from io import BytesIO
+from uuid import uuid4
 from zipfile import ZipFile
 
 from fastapi.testclient import TestClient
@@ -113,6 +114,7 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(report["categories"][0]["metrics"]["drr_orders_pct"]["value"], "10.00")
         self.assertEqual(report["totals"]["margin_rub"]["value"], "370.00")
         self.assertEqual(report["totals"]["margin_pct"]["value"], "74.00")
+        self.assertEqual(report["source_issues"], {"carts": "invalid_credentials"})
         inventory = self.request("GET", "/inventory")["items"][0]
         self.assertEqual(inventory["stock"], 11)
         self.assertEqual(inventory["effective_stock"], "15.00")
@@ -224,6 +226,33 @@ class MarketOpsTest(unittest.TestCase):
         self.assertTrue(comparison["finance_complete"])
         self.assertEqual(comparison["difference"], "-1.25")
         self.assertEqual(comparison["matched_report_numbers"], 1)
+
+    def test_carts_include_zero_for_skus_missing_from_a_loaded_funnel(self):
+        from app.analytics import clock
+        from app.store import put
+        from app.wb_data import import_stream
+
+        with patch("app.providers.WildberriesClient.verify", new_callable=AsyncMock):
+            created = self.client.post("/api/v1/cabinets", headers=self.headers, json={
+                "name": "WB funnel test", "marketplace": "wildberries", "credentials": {"wb_token": "fixture"},
+            })
+        self.assertEqual(created.status_code, 201)
+        cabinet_id = created.json()["id"]
+        self.root = f"/api/v1/cabinets/{cabinet_id}"
+        async def seed_funnel():
+            async with Session.begin() as db:
+                cabinet = await db.get(Cabinet, cabinet_id)
+                today = clock(cabinet).date()
+                day = str(today - timedelta(days=1))
+                await put(db, cabinet, "wb_sync", "funnel", {"error": None})
+                await put(db, cabinet, "wb_orders", "order-fixture", {"type": "order", "amount": "500"},
+                          day=day, subject="different-sku")
+                await import_stream(db, cabinet, "funnel", {"A101": 7}, today)
+
+        self.client.portal.call(seed_funnel)
+        report = self.request("GET", "/reports/pulse")
+        self.assertEqual(report["totals"]["carts"]["value"], "7.00")
+        self.assertNotIn("carts", report["source_issues"])
 
     def test_notification_builder_controls_digest_and_alerts(self):
         body = {"digest_enabled": True, "metrics": ["orders_units"], "include_delta": True, "events": []}
@@ -437,8 +466,27 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(head.status_code, 200)
         self.assertEqual(int(head.headers["content-length"]), len(result.content))
         with ZipFile(BytesIO(result.content)) as archive:
-            self.assertIn("marketops-chrome/manifest.json", archive.namelist())
-            self.assertIn("marketops-chrome/background.js", archive.namelist())
+            self.assertIn("manifest.json", archive.namelist())
+            self.assertIn("background.js", archive.namelist())
+
+    def test_cabinet_viewer_can_read_shared_finance_but_cannot_change_it(self):
+        name = f"viewer-{uuid4().hex[:8]}"
+        with TestClient(app) as viewer:
+            self.assertEqual(viewer.post("/api/v1/auth/register", json={
+                "name": name, "password": "test-password-123",
+            }).status_code, 201)
+            self.assertEqual(viewer.get(self.root + "/reports/pulse").status_code, 404)
+            member = self.request("POST", "/viewers", {"name": name}, expected=201)
+            self.assertEqual(self.request("GET", "/viewers")["items"], [member])
+            self.assertEqual(viewer.get("/api/v1/cabinets").json()["items"][0]["access_role"], "viewer")
+            self.assertEqual(viewer.get(self.root + "/reports/pnl").status_code, 200)
+            self.assertEqual(viewer.get(self.root + "/inventory").status_code, 200)
+            self.assertEqual(viewer.get(self.root + "/telegram").status_code, 403)
+            self.assertEqual(viewer.post(self.root + "/sync-runs", json={}, headers={
+                "X-CSRF-Token": viewer.cookies["marketops_csrf"],
+            }).status_code, 403)
+            self.request("DELETE", f"/viewers/{member['id']}", expected=204)
+            self.assertEqual(viewer.get(self.root + "/reports/pnl").status_code, 404)
 
     def test_bulk_dry_run_updates_campaigns_once(self):
         body = {"mode": "auto", "dry_run": True}

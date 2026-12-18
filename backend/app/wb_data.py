@@ -274,8 +274,12 @@ async def import_stream(db, cabinet, stream, data, today):
             await product_patch(db, cabinet, sku, {"stock_seller": quantity, "stock": quantity + (row.payload.get("stock_wb") or 0)})
     elif stream in {"funnel", "funnel_previous"}:
         day = str(today - timedelta(days=1 if stream == "funnel" else 2))
+        for row in await records(db, cabinet, "wb_funnel", since=day, until=day):
+            if row.subject not in data:
+                await db.delete(row)
         for sku, carts in data.items():
             await put(db, cabinet, "wb_funnel", f"{day}:{sku}", {"carts": carts}, day=day, subject=sku)
+        await put(db, cabinet, "wb_funnel_day", day, {"count": len(data)}, day=day)
     elif stream == "buyout":
         for row in await records(db, cabinet, "product"):
             await product_patch(db, cabinet, row.key, {"buyout_pct_14": data.get(row.key)})
@@ -318,7 +322,9 @@ async def sync_wb_data(db, cabinet, client, now, *, include_finance=True):
     async def fetch_one(name, interval, run):
         previous = statuses.get(name, {})
         if previous.get("attempt_at"):
-            if now - datetime.fromisoformat(previous["attempt_at"]) < timedelta(minutes=interval):
+            last_attempt = datetime.fromisoformat(previous["attempt_at"]).astimezone(now.tzinfo)
+            new_day = name in {"funnel", "funnel_previous", "finance"} and last_attempt.date() < today
+            if not new_day and now - last_attempt < timedelta(minutes=interval):
                 return name, None, None
         try:
             return name, await run(), None

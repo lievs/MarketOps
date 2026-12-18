@@ -48,6 +48,12 @@ class Cabinet(Base):
     sync_error: Mapped[str | None] = mapped_column(String(120))
 
 
+class CabinetViewer(Base):
+    __tablename__ = "cabinet_viewers"
+    cabinet_id: Mapped[str] = mapped_column(ForeignKey("cabinets.id", ondelete="CASCADE"), primary_key=True)
+    user_id: Mapped[str] = mapped_column(ForeignKey("users.id", ondelete="CASCADE"), primary_key=True, index=True)
+
+
 class Record(Base):
     __tablename__ = "cabinet_records"
     __table_args__ = (
