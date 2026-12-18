@@ -18,6 +18,8 @@ services:
       DATABASE_URL: postgresql+asyncpg://marketops:${MARKETOPS_DB_PASSWORD:-marketops_local}@db:5432/marketops
       MARKETOPS_DEMO: ${MARKETOPS_DEMO:-1}
       MARKETOPS_TELEGRAM_TOKEN: ${MARKETOPS_TELEGRAM_TOKEN:-}
+      MARKETOPS_TELEGRAM_RELAY_URL: ${MARKETOPS_TELEGRAM_RELAY_URL:-}
+      MARKETOPS_TELEGRAM_RELAY_SECRET: ${MARKETOPS_TELEGRAM_RELAY_SECRET:-}
     depends_on:
       db:
         condition: service_healthy

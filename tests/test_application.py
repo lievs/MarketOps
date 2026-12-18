@@ -304,6 +304,32 @@ class MarketOpsTest(unittest.TestCase):
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(sum(call.args[2] == pending[0]["text"] for call in send.await_args_list), 1)
 
+    def test_telegram_relay_routes_reads_and_sends_without_direct_access(self):
+        import json
+        import httpx
+        from app.providers import telegram, telegram_read
+
+        requests = []
+
+        def relay(request):
+            self.assertEqual(str(request.url), "https://relay.example/telegram")
+            self.assertEqual(request.headers["Authorization"], "Bearer " + "k" * 64)
+            body = json.loads(request.content)
+            self.assertEqual(body["bot_token"], "fixture")
+            requests.append(body["method"])
+            return httpx.Response(200, json={"ok": True, "result": {"id": 42}})
+
+        client_type = httpx.AsyncClient
+        with patch.dict(os.environ, {
+            "MARKETOPS_TELEGRAM_RELAY_URL": "https://relay.example/telegram",
+            "MARKETOPS_TELEGRAM_RELAY_SECRET": "k" * 64,
+        }), patch("app.providers.httpx.AsyncClient", side_effect=lambda **kwargs: client_type(
+            transport=httpx.MockTransport(relay), **kwargs,
+        )):
+            self.assertEqual(self.client.portal.call(telegram, "fixture", "42", "test"), "sent")
+            self.assertEqual(self.client.portal.call(telegram_read, "fixture", "getChat"), {"id": 42})
+        self.assertEqual(requests, ["sendMessage", "getChat"])
+
     def test_notification_reads_remain_available_with_a_sqlite_writer(self):
         async def hold_writer():
             connection = await engine.connect()

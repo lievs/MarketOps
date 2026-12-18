@@ -1,4 +1,5 @@
 import asyncio
+import os
 import random
 from abc import ABC, abstractmethod
 from datetime import timedelta
@@ -216,16 +217,38 @@ async def wb_public_prices(sku):
             raise ProviderError("storefront_unavailable") from None
 
 
+async def telegram_request(client, token, method, params):
+    relay_url = os.getenv("MARKETOPS_TELEGRAM_RELAY_URL", "").strip()
+    relay_secret = os.getenv("MARKETOPS_TELEGRAM_RELAY_SECRET", "").strip()
+    if not relay_url and not relay_secret:
+        return await client.post(f"https://api.telegram.org/bot{token}/{method}", json=params)
+    try:
+        endpoint = httpx.URL(relay_url)
+    except httpx.InvalidURL:
+        raise ProviderError("telegram_relay_unavailable") from None
+    if endpoint.scheme != "https" or not endpoint.host or not relay_secret or endpoint.userinfo:
+        raise ProviderError("telegram_relay_unavailable")
+    response = await client.post(endpoint, headers={"Authorization": f"Bearer {relay_secret}"},
+                                 json={"bot_token": token, "method": method, "params": params})
+    relay_error = response.headers.get("X-MarketOps-Relay-Error")
+    if relay_error == "telegram_connection_lost":
+        raise httpx.RequestError("Telegram connection lost")
+    if relay_error:
+        raise ProviderError("telegram_relay_unavailable")
+    return response
+
+
 async def telegram(token, chat_id, message):
     async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         try:
-            response = await client.post(f"https://api.telegram.org/bot{token}/sendMessage",
-                                         json={"chat_id": chat_id, "text": message})
+            response = await telegram_request(client, token, "sendMessage", {"chat_id": chat_id, "text": message})
             if response.is_success and response.json().get("ok"):
                 return "sent"
             if response.status_code == 429:
                 return "queued"
             return "failed" if response.status_code < 500 else "unknown"
+        except ProviderError:
+            return "queued"
         except (httpx.RequestError, ValueError):
             return "unknown"
 
@@ -235,7 +258,7 @@ async def telegram_read(token, method, **params):
         raise ValueError("Unsupported Telegram read method")
     async with httpx.AsyncClient(timeout=12, follow_redirects=False) as client:
         try:
-            response = await client.post(f"https://api.telegram.org/bot{token}/{method}", json=params)
+            response = await telegram_request(client, token, method, params)
             result = response.json()
         except (httpx.RequestError, ValueError):
             raise ProviderError("telegram_unavailable") from None
