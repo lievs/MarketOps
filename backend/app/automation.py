@@ -1,0 +1,234 @@
+import operator
+import os
+from datetime import datetime, timedelta
+from decimal import Decimal
+
+from .analytics import CENT, HUNDRED, clock, divide, inventory, pulse, total
+from .db import timestamp
+from .ingest import audit
+from .notification_content import alerts_text, digest_text, enabled, event_for_key, preferences
+from .store import get, put, records
+
+OPERATORS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt,
+             "lte": operator.le, "eq": operator.eq}
+
+
+def metrics(rows):
+    impressions, clicks, carts, spend, orders, sales = (
+        total(rows, field) for field in ("impressions", "clicks", "carts", "spend", "orders_revenue", "sales_revenue")
+    )
+    return {"impressions": impressions, "clicks": clicks, "spend": spend, "ctr_pct": divide(clicks, impressions, HUNDRED),
+            "cpc": divide(spend, clicks), "cpm": divide(spend, impressions, 1000), "drr_orders_pct": divide(spend, orders, HUNDRED),
+            "drr_sales_pct": divide(spend, sales, HUNDRED), "cart_conversion_pct": divide(carts, clicks, HUNDRED)}
+
+
+def window_metrics(facts, window, end, shift=0):
+    if window == "local_day":
+        day = str(end.date() - timedelta(days=shift + 1))
+        daily = facts.get((day, None))
+        hourly = [facts.get((day, hour)) for hour in range(24)]
+        rows = [daily] if daily is not None else hourly if all(hourly) else []
+    else:
+        count = 1 if window == "1h" else 24
+        times = [end - timedelta(hours=offset + shift * count) for offset in range(1, count + 1)]
+        candidates = [facts.get((str(item.date()), item.hour)) for item in times]
+        rows = candidates if all(candidates) else []
+    return metrics(rows)
+
+
+def evaluate_conditions(conditions, facts, end):
+    checked = {}
+    for condition in conditions:
+        window, name = condition["window"], condition["metric"]
+        now = window_metrics(facts, window, end)
+        value = now.get(name)
+        if name == "cart_conversion_delta_pp":
+            previous = window_metrics(facts, window, end, 1)["cart_conversion_pct"]
+            latest = now["cart_conversion_pct"]
+            value = latest - previous if latest is not None and previous is not None else None
+        if value is None or not OPERATORS[condition["op"]](value, Decimal(condition["value"])):
+            return None
+        checked[name] = str(value)
+    return checked
+
+
+async def notification_chat(db, cabinet):
+    destination = await get(db, cabinet, "settings", "telegram")
+    if destination and (destination.payload.get("encrypted_token") or os.getenv("MARKETOPS_TELEGRAM_TOKEN")):
+        return destination.payload.get("chat_id")
+    return None
+
+
+async def enqueue(db, cabinet, key, message, *, settings=None):
+    event = event_for_key(key)
+    if settings is None:
+        settings = await preferences(db, cabinet)
+    if not enabled(settings, event):
+        return
+    existing = await get(db, cabinet, "notification", key)
+    if existing and (event not in {"digest", "digest_alerts"} or existing.payload["status"] != "unconfigured"):
+        return
+    chat_id = await notification_chat(db, cabinet)
+    if existing and not chat_id:
+        return
+    previous = existing.payload if existing else {}
+    await put(db, cabinet, "notification", key, {
+        "text": message, "status": "queued" if chat_id else "unconfigured",
+        "chat_id": chat_id,
+        "created_at": previous.get("created_at", timestamp()), "updated_at": timestamp(), "attempts": 0, "event": event,
+    })
+
+
+async def episode(db, cabinet, key, state, label, *, settings, announce=True):
+    row = await get(db, cabinet, "episode", key)
+    previous = row.payload if row else {"active": False, "sequence": 0}
+    active = state is not None
+    sequence = previous["sequence"] + int(active and not previous["active"])
+    state_changed = previous["state"] != state if "state" in previous else previous["active"] != active
+    change = previous.get("change", previous["sequence"]) + int(state_changed)
+    if state_changed and announce:
+        if active:
+            message = f"{state}\n{label}"
+        else:
+            message = f"Алерт закрыт · {previous.get('state') or 'Условие больше не выполняется'}\n{label}"
+        await enqueue(db, cabinet, f"{key}:change:{change}", f"{cabinet.name} · {message}", settings=settings)
+    if row or active:
+        values = {"active": active, "sequence": sequence, "state": state, "change": change, "label": label}
+        if values != previous:
+            await put(db, cabinet, "episode", key, values)
+    return sequence
+
+
+async def automation(db, cabinet):
+    now = clock(cabinet)
+    settings = await preferences(db, cabinet)
+    end = now.replace(minute=0, second=0, microsecond=0)
+    latest_day = end.date() - timedelta(days=1)
+    facts = {}
+    for row in await records(db, cabinet, "ad_fact", since=str(end.date() - timedelta(days=4))):
+        facts.setdefault(row.subject, {})[(row.day, row.payload["hour"])] = row.payload
+    rules = sorted(
+        (row.payload for row in await records(db, cabinet, "rule") if row.payload["enabled"] and not row.payload.get("archived")),
+        key=lambda rule: (rule["priority"], rule["id"]),
+    )
+    active_alerts = []
+    checked_ads = set()
+    bid_actions = 0
+    for row in await records(db, cabinet, "campaign"):
+        campaign = row.payload
+        if campaign["status"] != "active":
+            continue
+        match = None
+        for rule in rules:
+            if rule["campaign_id"] not in (None, campaign["id"]) or rule["category_id"] not in (None, campaign["category"]):
+                continue
+            conditions = rule["conditions"]
+            observed = evaluate_conditions(conditions, facts.get(row.key, {}), end)
+            if rule["kind"] == "alert":
+                label = f"{campaign['name']} ({campaign.get('sku') or 'без артикула'}) · РК {row.key}"
+                if observed:
+                    label += " · " + ", ".join(f"{name}: {value}" for name, value in observed.items())
+                key = f"ad:{rule['id']}:{row.key}"
+                checked_ads.add(key)
+                state = "Сработало правило рекламы" if observed else None
+                await episode(db, cabinet, key, state, label, settings=settings)
+                if state and enabled(settings, "ad_alert"):
+                    active_alerts.append(f"{state} · {label}")
+            elif observed and match is None:
+                match = rule, observed
+        if match is None or campaign["mode"] != "auto" or campaign["bid"] is None:
+            continue
+        rule, observed = match
+        action = rule["action"]
+        window_key = str(latest_day) if all(cond["window"] == "local_day" for cond in rule["conditions"]) else end.isoformat()
+        key = f"bid:{row.key}:{rule['id']}:{rule['version']}:{campaign['version']}:{window_key}"
+        if await get(db, cabinet, "audit", key):
+            continue
+        bid = Decimal(campaign["bid"])
+        proposed = max(Decimal(action["min_bid"]), min(Decimal(action["max_bid"]),
+                       (bid * (1 + Decimal(action["value"]) / HUNDRED)).quantize(CENT)))
+        if bid == proposed:
+            continue
+        history = [item.payload for item in await records(db, cabinet, "audit",
+                   since=str(now.date() - timedelta(days=8)), subject=row.key)
+                   if item.payload["action"] == "bid_changed" and item.payload["source"] == "automation"
+                   and item.payload["outcome"] == "applied"]
+        times = [datetime.fromisoformat(item["occurred_at"]).astimezone(now.tzinfo) for item in history]
+        if not campaign["dry_run"] and (
+            sum(time.date() == now.date() for time in times) >= action["max_changes_per_day"]
+            or (times and now - max(times) < timedelta(minutes=action["cooldown_minutes"]))
+        ):
+            continue
+        outcome = "simulated" if campaign["dry_run"] or not cabinet.demo else "applied"
+        if outcome == "applied":
+            await put(db, cabinet, "campaign", row.key, campaign | {"bid": str(proposed)},
+                      subject=row.subject, category=row.category)
+        await audit(db, cabinet, "bid_changed", "campaign", row.key, {"bid": str(bid)},
+                    {"bid": str(proposed), "rule_id": rule["id"], "metrics": observed},
+                    sku=campaign["sku"], key=key, source="automation", outcome=outcome)
+        bid_actions += 1
+    for row in await records(db, cabinet, "episode"):
+        if row.key.startswith("ad:") and row.payload["active"] and row.key not in checked_ads:
+            await episode(db, cabinet, row.key, None, row.payload.get("label") or f"РК {row.key.rsplit(':', 1)[1]}",
+                          settings=settings)
+    excess_initialized = await get(db, cabinet, "settings", "excess_alerts_initialized")
+    checked_excess = False
+    for item in await inventory(db, cabinet):
+        sku = item["sku"]
+        label = f"{item['name']} ({sku})"
+        stock_state = {"low": "Низкий остаток", "critical": "Критический остаток"}.get(item["status"])
+        stock_label = f"{label} · {item['stock']} шт." if item["stock"] is not None else label
+        sequence = await episode(db, cabinet, f"stock:{sku}", stock_state, stock_label, settings=settings)
+        if stock_state and enabled(settings, "low_stock"):
+            active_alerts.append(f"{stock_state} · {stock_label}")
+        if enabled(settings, "overstock") and item["sales_per_day"] is not None and item["effective_stock"] is not None:
+            checked_excess = True
+            excess_state = "Избыток остатков" if item["is_excess"] else None
+            coverage = item["coverage_days"]
+            excess_label = label
+            if excess_state:
+                excess_label += f" · {coverage} дн. запаса" if coverage is not None else " · есть остаток, продаж нет"
+            await episode(db, cabinet, f"excess:{sku}", excess_state, excess_label,
+                          settings=settings, announce=bool(excess_initialized))
+            if excess_state:
+                active_alerts.append(f"{excess_state} · {excess_label}")
+        policy = item["policy"]
+        if item["status"] != "critical" or policy.get("price_raise_pct") is None or item["price"] is None:
+            continue
+        key = f"price:{sku}:{sequence}"
+        if await get(db, cabinet, "audit", key):
+            continue
+        price = Decimal(item["price"])
+        proposed = min(Decimal(policy["max_price"]), (price * (1 + Decimal(policy["price_raise_pct"]) / HUNDRED)).quantize(CENT))
+        if proposed <= price:
+            continue
+        if cabinet.demo:
+            product = await get(db, cabinet, "product", sku)
+            await put(db, cabinet, "product", sku, product.payload | {"price": str(proposed)},
+                      subject=sku, category=product.category)
+        await audit(db, cabinet, "price_changed", "product", sku, {"price": str(price)}, {"price": str(proposed)},
+                    key=key, sku=sku, source="automation", outcome="applied" if cabinet.demo else "simulated")
+        await enqueue(db, cabinet, key, f"{cabinet.name} · {item['name']} ({sku})\nЦена: {price} → {proposed} ₽"
+                                        + ("" if cabinet.demo else " · Dry Run"), settings=settings)
+    if excess_initialized is None and checked_excess:
+        await put(db, cabinet, "settings", "excess_alerts_initialized", {"at": timestamp()})
+    if settings.digest_enabled and now.strftime("%H:%M") >= cabinet.digest_time:
+        key = f"digest:{latest_day}"
+        queued = await get(db, cabinet, "notification", key)
+        if queued is None or (queued.payload["status"] == "unconfigured" and await notification_chat(db, cabinet)):
+            report = await pulse(db, cabinet, latest_day)
+            if report["status"] != "pending":
+                await enqueue(db, cabinet, key, digest_text(cabinet.name, report, settings), settings=settings)
+        await db.flush()
+        queued = await get(db, cabinet, "notification", key)
+        followup = f"digest-alerts:{latest_day}"
+        if queued and queued.payload["status"] == "queued" and settings.events and not await get(db, cabinet, "notification", followup):
+            since = now - timedelta(days=1)
+            for row in await records(db, cabinet, "notification"):
+                event = event_for_key(row.key)
+                if event in {"competitor_price", "price_protection"} and enabled(settings, event):
+                    created_at = datetime.fromisoformat(row.payload["created_at"])
+                    if created_at >= since:
+                        active_alerts.append(row.payload["text"].removeprefix(f"{cabinet.name} · "))
+            await enqueue(db, cabinet, followup, alerts_text(cabinet.name, now.date(), active_alerts), settings=settings)
+    return {"bid_actions": bid_actions}

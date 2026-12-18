@@ -1,0 +1,454 @@
+"""API regression tests for a temporary database, with marketplace and Telegram I/O disabled."""
+
+import os
+import tempfile
+import unittest
+from datetime import date, timedelta
+from unittest.mock import AsyncMock, patch
+from io import BytesIO
+from zipfile import ZipFile
+
+from fastapi.testclient import TestClient
+
+directory = tempfile.TemporaryDirectory(prefix="marketops-test-")
+os.environ["MARKETOPS_DATA"] = directory.name
+os.environ["DATABASE_URL"] = f"sqlite+aiosqlite:///{directory.name}/test.db"
+os.environ["MARKETOPS_SCHEDULER"] = "0"
+os.environ["MARKETOPS_DEMO"] = "1"
+
+from app.main import app
+from app.db import Cabinet, Session, engine
+from app.finance_load import run_step
+from app.models import AdFact, Campaign, ImportBatch
+from app.wb_data import finance_event
+
+
+class MarketOpsTest(unittest.TestCase):
+    def setUp(self):
+        self.client = TestClient(app)
+        self.client.__enter__()
+        self.addCleanup(self.client.__exit__, None, None, None)
+        self.assertEqual(self.client.post("/api/v1/auth/demo", json={}).status_code, 201)
+        self.headers = {"X-CSRF-Token": self.client.cookies["marketops_csrf"]}
+        cabinet = self.client.get("/api/v1/cabinets").json()["items"][0]
+        self.root = f"/api/v1/cabinets/{cabinet['id']}"
+
+    def request(self, method, path, body=None, headers=None, expected=200):
+        response = self.client.request(method, self.root + path, json=body, headers=self.headers | (headers or {}))
+        self.assertEqual(response.status_code, expected, response.text)
+        return response.json() if response.content else None
+
+    def test_reports_have_data_and_missing_dates_remain_null(self):
+        pulse = self.request("GET", "/reports/pulse")
+        self.assertEqual(pulse["status"], "complete")
+        self.assertGreater(float(pulse["totals"]["margin_rub"]["value"]), 0)
+        self.assertEqual(len(pulse["categories"]), 3)
+        missing = self.request("GET", "/reports/pulse?date=2001-01-01")
+        self.assertIsNone(missing["totals"]["ad_spend"]["value"])
+        self.assertEqual(missing["status"], "pending")
+        for endpoint in ("/reports/pulse/series", "/reports/abc", "/reports/pnl", "/inventory"):
+            self.assertTrue(self.request("GET", endpoint)["items"])
+
+    def test_advertising_report_prefers_daily_metrics_over_hourly(self):
+        path = "/reports/advertising?days=3"
+        initial = self.request("GET", path)
+        self.assertEqual(initial["campaign_count"], 6)
+        self.assertEqual(initial["campaigns_with_data"], 6)
+        self.assertIsNotNone(initial["totals"]["ad_spend"])
+        day = self.request("GET", "/reports/pulse")["date"]
+        self.request("POST", "/imports", {"ad_facts": [
+            {"campaign_id": "RK-2401", "date": day, "hour": 12, "impressions": 17, "clicks": 2,
+             "orders_revenue": "300", "spend": "9.50"},
+        ]})
+        updated = self.request("GET", path)
+        self.assertEqual(updated["totals"], initial["totals"])
+        self.assertEqual(updated["campaigns"], initial["campaigns"])
+
+    def test_wb_auto_sync_updates_reports_and_keeps_successful_streams(self):
+        day = self.request("GET", "/reports/pulse")["date"]
+        order = {"date": day, "sku": "123", "type": "order", "amount": "500.00",
+                 "name": "Товар", "category": "Одежда"}
+        sale = order | {"type": "sale"}
+        finance = finance_event({"rrDate": day, "nmId": 123, "subjectName": "Одежда",
+                                 "sellerOperName": "Продажа", "reportId": 778, "quantity": 1, "retailAmount": "500",
+                                 "forPay": "400", "deliveryService": "25", "paidStorage": "5",
+                                 "paymentProcessing": "Перевыставление эквайринга"})
+        with patch("app.providers.WildberriesClient.verify", new_callable=AsyncMock):
+            created = self.client.post("/api/v1/cabinets", headers=self.headers, json={
+                "name": "WB auto test", "marketplace": "wildberries", "credentials": {"wb_token": "fixture"},
+            })
+        self.assertEqual(created.status_code, 201, created.text)
+        self.root = f"/api/v1/cabinets/{created.json()['id']}"
+        from app.providers import ProviderError
+        from contextlib import ExitStack
+        with ExitStack() as mocks:
+            mocks.enter_context(patch("app.providers.WildberriesClient.seller_id", AsyncMock(return_value="fixture-seller")))
+            batch = ImportBatch(campaigns=[Campaign(id="adv-1", name="Реклама", status="active")],
+                                ad_facts=[AdFact(campaign_id="adv-1", date=day, impressions=10, clicks=1,
+                                                 orders_revenue="500", spend="50", sku_spend={"123": "50"})])
+            mocks.enter_context(patch("app.providers.WildberriesClient.fetch", AsyncMock(return_value=batch)))
+            mocks.enter_context(patch("app.providers.WildberriesClient.fetch_bids", AsyncMock(return_value=[
+                Campaign(id="adv-1", name="Реклама", status="active", bid_min="12", bid_max="18", bid_unit="cpm"),
+            ])))
+            mocks.enter_context(patch("app.wb_data.fetch_events", AsyncMock(side_effect=[{"ord-1": order}, {"sale-1": sale}])))
+            mocks.enter_context(patch("app.wb_data.fetch_finance", AsyncMock(return_value={"1": finance})))
+            mocks.enter_context(patch("app.wb_data.fetch_balance", AsyncMock(return_value={
+                "currency": "RUB", "current": "2000", "for_withdraw": "1700",
+                "observed_at": f"{day}T12:00:00+00:00",
+            })))
+            mocks.enter_context(patch("app.wb_data.fetch_cards", AsyncMock(return_value={"123": {"name": "Товар", "category": "Одежда"}})))
+            mocks.enter_context(patch("app.wb_data.fetch_prices", AsyncMock(return_value={"123": {"price": "500"}})))
+            mocks.enter_context(patch("app.wb_data.fetch_stocks", AsyncMock(return_value={
+                "123": {"stock_wb": 11, "in_way_to_client": 4, "in_way_from_client": 2},
+            })))
+            mocks.enter_context(patch("app.wb_data.fetch_buyout", AsyncMock(return_value={"123": 50})))
+            mocks.enter_context(patch("app.wb_data.fetch_funnel", AsyncMock(side_effect=ProviderError("invalid_credentials"))))
+            self.request("POST", "/sync-runs", {})
+        streams = self.request("GET", "/sync-status")["stream_statuses"]
+        self.assertEqual(streams["sales"]["count"], 1)
+        self.assertEqual(streams["funnel"]["error"], "invalid_credentials")
+        report = self.request("GET", "/reports/pulse")
+        self.assertEqual(report["totals"]["orders_revenue"]["value"], "500.00")
+        self.assertEqual(report["totals"]["sales_units"]["value"], "1.00")
+        self.assertEqual(report["categories"][0]["metrics"]["drr_orders_pct"]["value"], "10.00")
+        self.assertEqual(report["totals"]["margin_rub"]["value"], "370.00")
+        self.assertEqual(report["totals"]["margin_pct"]["value"], "74.00")
+        inventory = self.request("GET", "/inventory")["items"][0]
+        self.assertEqual(inventory["stock"], 11)
+        self.assertEqual(inventory["effective_stock"], "15.00")
+        self.assertEqual(inventory["coverage_days"], "210.00")
+        self.assertTrue(inventory["is_excess"])
+        self.assertEqual(self.request("GET", "/campaigns")["items"][0]["bid_max"], "18")
+        ledger = self.request("GET", "/reports/pnl")["items"][0]
+        self.assertEqual(ledger["metrics"]["settlement"], "370.00")
+        self.assertEqual(ledger["metrics"]["margin_rub"], "370.00")
+        self.request("PUT", "/inventory/123/policy", {"unit_cost": "100"})
+        self.assertEqual(self.request("GET", "/reports/pnl")["items"][0]["metrics"]["margin_rub"], "370.00")
+        operations = self.request("GET", f"/finance-operations?date_from={day}&date_to={day}&sku=123")
+        self.assertEqual(operations["total"], 1)
+        self.assertEqual(operations["operations"], ["Продажа"])
+        self.assertEqual(operations["items"][0]["report_id"], "778")
+        self.assertEqual(operations["items"][0]["payment_processing"], "Перевыставление эквайринга")
+        self.assertEqual(operations["items"][0]["settlement"], "370")
+        grouped = self.request("GET", f"/finance-operations?date_from={day}&date_to={day}&grouped=true")
+        self.assertEqual(grouped["items"], [])
+        self.assertEqual(grouped["groups"], [{"operation": "Продажа", "count": 1}])
+        self.assertEqual(self.request("GET", "/finance-operations?sku=124")["total"], 0)
+        statement_url = f"/finance-balance?date_from={day}&date_to={day}"
+        balance = self.request("GET", statement_url)
+        self.assertIsNone(balance["opening"]["value"])
+        self.assertIsNone(balance["closing"]["value"])
+        self.assertIsNone(balance["movements"]["payouts"])
+        self.assertEqual(balance["current_wb"]["current"], "2000")
+        self.assertEqual(balance["movements"]["change"], "370.00")
+        self.request("PUT", "/finance-balance/opening", {"date": day, "amount": "1000"})
+        self.request("PUT", "/finance-balance/payout", {"date": day, "amount": "120"})
+        balance = self.request("GET", statement_url)
+        self.assertEqual(balance["opening"]["value"], "1000.00")
+        self.assertEqual(balance["closing"]["value"], "1250.00")
+        self.assertEqual(balance["closing"]["source"], "calculated")
+        self.assertEqual(balance["movements"]["payouts"], "-120.00")
+        next_day = str(date.fromisoformat(day) + timedelta(days=1))
+        self.request("PUT", "/finance-balance/opening", {"date": next_day, "amount": "1260"})
+        balance = self.request("GET", statement_url)
+        self.assertEqual(balance["closing"]["source"], "confirmed")
+        self.assertEqual(balance["reconciliation_difference"], "10.00")
+        earlier = str(date.fromisoformat(day) - timedelta(days=1))
+        balance = self.request("GET", f"/finance-balance?date_from={earlier}&date_to={day}")
+        self.assertEqual(balance["opening"]["source"], "calculated")
+        self.assertEqual(balance["opening"]["value"], "1000.00")
+        self.assertEqual(self.request("GET", "/reports/pnl?date_from=2000-01-01&date_to=2000-01-02")["items"], [])
+
+    def test_finance_load_reports_failure_and_resumes_the_same_period(self):
+        from app.providers import ProviderError
+
+        with patch("app.providers.WildberriesClient.verify", new_callable=AsyncMock):
+            created = self.client.post("/api/v1/cabinets", headers=self.headers, json={
+                "name": "WB queue test", "marketplace": "wildberries", "credentials": {"wb_token": "fixture"},
+            })
+        self.assertEqual(created.status_code, 201)
+        cabinet_id = created.json()["id"]
+        self.root = f"/api/v1/cabinets/{cabinet_id}"
+        end = date.fromisoformat(self.request("GET", "/reports/pulse")["date"])
+        year = end.year if end.month >= 2 else end.year - 1
+        start, end = date(year, 1, 1), date(year, 1, 31)
+        path = f"/finance-operations/sync?date_from={start}&date_to={end}"
+        job = self.request("POST", path, {}, expected=202)["items"][0]
+        self.assertEqual(job["total_days"], 31)
+        self.assertEqual(self.request("POST", path, {}, expected=202)["items"][0]["id"], job["id"])
+        self.assertEqual(job["status"], "queued")
+        with patch("app.finance_load.MIN_INTERVAL", timedelta(0)), patch(
+            "app.finance_load.fetch_finance",
+            AsyncMock(side_effect=[
+                ProviderError("invalid_credentials"), {},
+                {"778": finance_event({"rrDate": str(end), "sellerOperName": "Хранение",
+                                       "reportId": 778, "paidStorage": "1.25"})},
+            ]),
+        ):
+            self.client.portal.call(run_step, cabinet_id, job["id"])
+            failed = self.request("GET", "/finance-operations/loads")["items"][0]
+            self.assertEqual((failed["status"], failed["error_code"], failed["next_date"]), ("failed", "invalid_credentials", str(start)))
+            self.request("POST", f"/finance-operations/loads/{job['id']}/retry", {}, expected=202)
+            self.client.portal.call(run_step, cabinet_id, job["id"])
+            waiting = self.request("GET", "/finance-operations/loads")["items"][0]
+            self.assertEqual((waiting["done_days"], waiting["next_date"]), (30, str(end)))
+            self.client.portal.call(run_step, cabinet_id, job["id"])
+            complete = self.request("GET", "/finance-operations/loads")["items"][0]
+        self.assertEqual((complete["status"], complete["done_days"], complete["rows_received"]), ("complete", 31, 1))
+        statement = self.request("GET", f"/finance-balance?date_from={start}&date_to={end}")
+        self.assertTrue(statement["finance_complete"])
+        self.assertEqual(statement["movements"]["withholdings"], "-1.25")
+
+        act = {"id": "act-fixture", "date_from": str(start + timedelta(days=1)),
+               "date_to": str(end + timedelta(days=1)), "opening": "0", "closing": "0",
+               "debit": "0", "credit": "0", "retail_report_numbers": ["778"]}
+        with patch("app.main.extract_act", return_value=act):
+            for _ in range(2):
+                uploaded = self.client.post(self.root + "/finance-acts?filename=act.pdf",
+                                            headers=self.headers, content=b"%PDF-fixture")
+                self.assertEqual(uploaded.status_code, 201, uploaded.text)
+        self.assertEqual(len(self.request("GET", "/finance-acts")["items"]), 1)
+        comparison = self.request("GET", "/finance-acts/act-fixture")
+        january, february = comparison["months"]
+        self.assertTrue(january["already_loaded"])
+        self.assertEqual(january["done_days"], 30)
+        self.assertEqual(february["status"], "queued")
+        self.assertIsNone(comparison["difference"])
+        with patch("app.finance_load.MIN_INTERVAL", timedelta(0)), patch(
+            "app.finance_load.fetch_finance", AsyncMock(return_value={})
+        ) as fetch:
+            self.client.portal.call(run_step, cabinet_id, february["id"])
+            day = end + timedelta(days=1)
+            self.assertEqual(fetch.await_args.args[1:], (day, day))
+        comparison = self.request("GET", "/finance-acts/act-fixture")
+        self.assertTrue(comparison["finance_complete"])
+        self.assertEqual(comparison["difference"], "-1.25")
+        self.assertEqual(comparison["matched_report_numbers"], 1)
+
+    def test_notification_builder_controls_digest_and_alerts(self):
+        body = {"digest_enabled": True, "metrics": ["orders_units"], "include_delta": True, "events": []}
+        settings = self.request("PUT", "/notification-preferences", body)
+        self.assertEqual(settings["settings"], body)
+        self.assertIn("Заказы, шт.", settings["preview"])
+        self.assertRegex(settings["preview"], r"\([+−-]?\d+(?:,\d+)?%\)")
+        self.assertNotIn("к предыдущему дню", settings["preview"])
+        self.assertNotIn("Расход на рекламу", settings["preview"])
+        self.assertEqual(self.request("POST", "/notification-preferences/preview", body)["preview"], settings["preview"])
+        self.assertEqual(self.request("GET", "/notifications")["items"], [])
+        with patch("app.main.telegram_read", AsyncMock(return_value={"id": 1234})):
+            self.request("PUT", "/telegram", {"bot_token": "123456789:" + "a" * 35,
+                                             "chat_id": "1234", "digest_time": "00:00"})
+        self.request("POST", "/sync-runs", {})
+        notices = self.request("GET", "/notifications")["items"]
+        digests = [row for row in notices if row["event"] == "digest"]
+        self.assertEqual(len(digests), 1)
+        self.assertEqual(digests[0]["text"], settings["preview"])
+        self.assertEqual(digests[0]["status"], "queued")
+        link = self.request("POST", "/inventory/A101/competitors",
+                            {"marketplace": "ozon", "external_sku": "1234567"}, expected=201)
+        route = f"/competitors/{link['id']}/samples"
+        self.request("POST", route, {"price": "100"}, expected=201)
+        self.request("POST", route, {"price": "125"}, expected=201)
+        self.assertFalse(any(row["event"] == "competitor_price" for row in self.request("GET", "/notifications")["items"]))
+
+    def test_today_digest_is_queued_after_telegram_is_connected(self):
+        cabinet_id = self.root.rsplit("/", 1)[-1]
+
+        async def set_schedule():
+            async with Session.begin() as db:
+                cabinet = await db.get(Cabinet, cabinet_id)
+                cabinet.digest_time = "00:00"
+
+        self.client.portal.call(set_schedule)
+        self.request("POST", "/sync-runs", {})
+        original = next(row for row in self.request("GET", "/notifications")["items"] if row["event"] == "digest")
+        self.assertEqual(original["status"], "unconfigured")
+        with patch("app.main.telegram_read", AsyncMock(return_value={"id": 1234})):
+            self.request("PUT", "/telegram", {"bot_token": "123456789:" + "a" * 35, "chat_id": "1234"})
+        self.request("POST", "/sync-runs", {})
+        pending = [row for row in self.request("GET", "/notifications")["items"] if row["event"] == "digest"]
+        self.assertEqual([(row["id"], row["status"], row["chat_id"]) for row in pending], [(original["id"], "queued", "1234")])
+        from app.main import deliver
+        with patch("app.main.telegram", AsyncMock(return_value="sent")) as send:
+            self.client.portal.call(deliver, cabinet_id)
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertEqual(sum(call.args[2] == pending[0]["text"] for call in send.await_args_list), 1)
+
+    def test_notification_reads_remain_available_with_a_sqlite_writer(self):
+        async def hold_writer():
+            connection = await engine.connect()
+            await connection.exec_driver_sql("BEGIN EXCLUSIVE")
+            return connection
+
+        writer = self.client.portal.call(hold_writer)
+        self.addCleanup(self.client.portal.call, writer.close)
+        self.assertTrue(self.request("GET", "/notification-preferences")["preview"])
+        self.assertIsInstance(self.request("GET", "/notifications")["items"], list)
+
+    def test_daily_alerts_follow_digest_and_excess_changes_notify_once(self):
+        from app.main import deliver
+
+        self.request("PUT", "/notification-preferences", {
+            "digest_enabled": True, "metrics": ["orders_units"], "events": ["overstock"],
+        })
+        with patch("app.main.telegram_read", AsyncMock(return_value={"id": 1234})):
+            self.request("PUT", "/telegram", {"bot_token": "123456789:" + "a" * 35,
+                                             "chat_id": "1234", "digest_time": "00:00"})
+        stock = {"sku": "A101", "name": "Товар", "stock": 50, "status": "overstock", "policy": {},
+                 "price": "100", "is_excess": True, "coverage_days": "75",
+                 "sales_per_day": "1", "effective_stock": "75"}
+        cabinet_id = self.root.rsplit("/", 1)[-1]
+        with patch("app.automation.inventory", AsyncMock(return_value=[stock])), patch(
+            "app.main.telegram", AsyncMock(return_value="sent")
+        ) as send:
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertEqual(send.await_count, 2)
+            self.assertIn("Рука на пульсе", send.await_args_list[0].args[2])
+            self.assertIn("Избыток остатков · Товар (A101)", send.await_args_list[1].args[2])
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertEqual(send.await_count, 2)
+            stock.update(status="ok", is_excess=False, coverage_days="20")
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertIn("Алерт закрыт · Избыток остатков", send.await_args.args[2])
+            stock.update(status="overstock", is_excess=True, coverage_days="70")
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertEqual(send.await_count, 4)
+            self.assertIn("70 дн. запаса", send.await_args.args[2])
+
+    def test_telegram_discovers_and_saves_chat_without_exposing_credentials(self):
+        fixture = "123456789:" + "a" * 35
+        with patch("app.main.telegram_read", AsyncMock(side_effect=[
+            [{"message": {"chat": {"id": 1234, "first_name": "QA"}}}], {"id": 1234},
+        ])):
+            result = self.request("POST", "/telegram/chats", {"bot_token": fixture})
+            self.assertEqual(result, {"items": [{"id": "1234", "title": "QA"}]})
+            status = self.request("PUT", "/telegram", {"bot_token": fixture, "chat_id": "1234", "digest_time": "07:00"})
+        self.assertEqual(status, {"chat_id": "1234", "token_configured": True, "digest_time": "07:00"})
+        self.assertEqual(self.request("GET", "/telegram"), status)
+        with patch("app.main.telegram", AsyncMock(return_value="sent")) as delivery:
+            self.assertEqual(self.request("POST", "/telegram/test", {}), {"status": "sent"})
+            self.assertEqual(delivery.await_args.args[:2], (fixture, "1234"))
+
+    def test_cabinet_isolation_and_csrf(self):
+        with TestClient(app) as other:
+            self.assertEqual(other.get(self.root).status_code, 401)
+            self.assertEqual(other.post("/api/v1/auth/demo", json={}).status_code, 201)
+            self.assertEqual(other.get(self.root).status_code, 404)
+            headers = {"X-CSRF-Token": other.cookies["marketops_csrf"]}
+            self.assertEqual(other.post(self.root + "/sync-runs", json={}, headers=headers).status_code, 404)
+        self.assertEqual(self.client.post(self.root + "/sync-runs", json={}).status_code, 403)
+
+    def test_embedded_cookie_attributes_and_logout(self):
+        with patch.dict(os.environ, {"MARKETOPS_EMBEDDED_HTTPS": "1"}), TestClient(app, base_url="https://testserver") as browser:
+            created = browser.post("/api/v1/auth/demo", json={})
+            self.assertEqual(created.status_code, 201)
+            self.assertEqual(set(created.json()), {"id", "name"})
+            cookies = created.headers.get_list("set-cookie")
+            self.assertEqual(len(cookies), 2)
+            for cookie in cookies:
+                self.assertIn("SameSite=none; Secure; Partitioned", cookie)
+            self.assertIn("HttpOnly", cookies[0])
+            headers = {"X-CSRF-Token": browser.cookies["marketops_csrf"]}
+            self.assertEqual(browser.get("/api/v1/auth/me").status_code, 200)
+            self.assertEqual(browser.post("/api/v1/auth/logout", json={}, headers=headers).status_code, 204)
+            self.assertEqual(browser.get("/api/v1/auth/me").status_code, 401)
+
+    def test_dry_run_idempotence_and_version(self):
+        path = "/campaigns/RK-2401/bid-settings"
+        body = {"mode": "auto", "dry_run": True}
+        self.request("PATCH", path, body, expected=428)
+        self.request("PATCH", path, body, {"If-Match": '"1"'})
+        self.request("PATCH", path, body, {"If-Match": '"1"'}, expected=412)
+        rules = self.request("GET", "/ad-rules")["items"]
+        self.request("PATCH", "/ad-rules/" + rules[0]["id"],
+                     {"conditions": [{"metric": "spend", "op": "gte", "value": "0"}]}, {"If-Match": '"1"'})
+        self.assertEqual(self.request("POST", "/sync-runs", {})["automation"]["bid_actions"], 1)
+        self.assertEqual(self.request("POST", "/sync-runs", {})["automation"]["bid_actions"], 0)
+        item = self.request("GET", "/campaigns")["items"][0]
+        self.assertEqual(item["bid"], "166")
+        events = self.request("GET", "/audit-events?outcome=simulated")["items"]
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["snapshot_after"]["bid"], "149.40")
+
+    def test_import_rolls_back_invalid_campaign_reference(self):
+        day = str(date.today() - timedelta(days=2))
+        bad = {"products": [{"sku": "NEW", "name": "Новый", "category": "Дом", "price": "20", "stock": 10}],
+               "ad_facts": [{"campaign_id": "unknown", "date": day, "impressions": 1, "clicks": 1,
+                             "orders_revenue": "0", "spend": "1"}]}
+        self.request("POST", "/imports", bad, expected=422)
+        self.assertNotIn("NEW", [row["sku"] for row in self.request("GET", "/inventory")["items"]])
+
+    def test_competitor_price_change_alert_and_history(self):
+        link = self.request("POST", "/inventory/A101/competitors",
+                            {"marketplace": "ozon", "external_sku": "1234567", "change_pct": "10"}, expected=201)
+        route = f"/competitors/{link['id']}/samples"
+        self.request("POST", route, {"price": "100"}, expected=201)
+        self.request("POST", route, {"price": "110"}, expected=201)
+        self.assertEqual(len(self.request("GET", route)["items"]), 2)
+        notices = self.request("GET", "/notifications")["items"]
+        self.assertTrue(any("Цена конкурента" in item["text"] for item in notices))
+
+    def test_competitor_refresh_keeps_prices_and_records_errors_per_card(self):
+        from decimal import Decimal
+        from app.providers import ProviderError
+
+        for sku in ("1234567", "1234568"):
+            self.request("POST", "/inventory/A101/competitors",
+                         {"marketplace": "wildberries", "external_sku": sku}, expected=201)
+        with patch("app.main.wb_public_prices", AsyncMock(side_effect=[
+            {"regular": Decimal("2400"), "discounted": Decimal("1850")},
+            ProviderError("storefront_blocked"),
+        ])):
+            self.assertEqual(self.request("POST", "/competitors/refresh", {}), {"attempted": 2, "updated": 1})
+        prices, blocked = self.request("GET", "/competitors")["items"]
+        self.assertEqual(prices["prices"]["discounted"]["price"], "1850")
+        self.assertEqual(prices["prices"]["discounted"]["source"], "wb_storefront")
+        self.assertEqual(blocked["prices"], {})
+        self.assertEqual(blocked["price_check"]["error"], "storefront_blocked")
+
+    def test_browser_price_collects_tracked_wb_cards_and_keeps_wallet_separate(self):
+        link = self.request("POST", "/inventory/A101/competitors",
+                            {"marketplace": "wildberries", "external_sku": "223878044"}, expected=201)
+        self.assertEqual(self.request("GET", "/competitors/browser-targets")["items"], ["223878044"])
+        sample = {"sku": "223878044", "final_price": "1855.50", "wallet_price": "1799"}
+        self.request("POST", "/competitors/browser-samples", sample | {"sku": "823878044"}, expected=404)
+        self.assertEqual(self.request("POST", "/competitors/browser-samples", sample, expected=201)["updated"], 1)
+        price = self.request("GET", "/competitors")["items"][0]
+        self.assertEqual(price["browser_prices"]["discounted"]["price"], "1855.50")
+        self.assertEqual(price["browser_prices"]["wallet"]["price"], "1799")
+        self.assertEqual(price["prices"], {})
+        self.request("POST", "/competitors/browser-samples", sample, expected=201)
+        self.assertEqual(len(self.request("GET", f"/competitors/{link['id']}/samples")["items"]), 2)
+        self.request("POST", "/competitors/browser-samples", {"sku": sample["sku"], "final_price": "1900"}, expected=201)
+        self.assertNotIn("wallet", self.request("GET", "/competitors")["items"][0]["browser_prices"])
+
+    def test_chrome_extension_download(self):
+        self.client.cookies.clear()
+        result = self.client.get("/downloads/marketops-chrome.zip")
+        self.assertEqual(result.status_code, 200)
+        self.assertEqual(result.headers["content-type"], "application/zip")
+        self.assertIn("marketops-chrome.zip", result.headers["content-disposition"])
+        head = self.client.head("/downloads/marketops-chrome.zip")
+        self.assertEqual(head.status_code, 200)
+        self.assertEqual(int(head.headers["content-length"]), len(result.content))
+        with ZipFile(BytesIO(result.content)) as archive:
+            self.assertIn("marketops-chrome/manifest.json", archive.namelist())
+            self.assertIn("marketops-chrome/background.js", archive.namelist())
+
+    def test_bulk_dry_run_updates_campaigns_once(self):
+        body = {"mode": "auto", "dry_run": True}
+        self.assertEqual(self.request("PATCH", "/campaigns/bulk-bid-settings", body), {"eligible": 6, "updated": 6})
+        self.assertEqual(self.request("PATCH", "/campaigns/bulk-bid-settings", body), {"eligible": 6, "updated": 0})
+        self.assertTrue(all(item["dry_run"] and item["mode"] == "auto" for item in self.request("GET", "/campaigns")["items"]))
+        active = self.request("GET", "/campaigns?status=active")["items"]
+        self.assertEqual(len(active), 5)
+        self.assertTrue(all(item["status"] == "active" for item in active))
+
+
+if __name__ == "__main__":
+    unittest.main()

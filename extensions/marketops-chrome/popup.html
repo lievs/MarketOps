@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <title>MarketOps</title>
+  <link rel="stylesheet" href="popup.css">
+  <script src="popup.js" defer></script>
+</head>
+<body>
+  <main>
+    <h1>MarketOps</h1>
+    <p id="binding">Проверка подключения…</p>
+    <p id="hint" class="muted"></p>
+    <button id="pair" type="button">Подключить вкладку MarketOps</button>
+    <button id="read" type="button">Считать и сохранить цену</button>
+    <label class="check"><input id="automatic" type="checkbox"> Автосбор в открытых карточках</label>
+    <label class="check"><input id="scheduled" type="checkbox"> Проверять список раз в час</label>
+    <button id="check" type="button">Проверить список сейчас</button>
+    <p id="scheduleResult" class="muted"></p>
+    <p id="last" class="muted"></p>
+    <p id="message" role="status" hidden></p>
+    <button id="unlink" class="text" type="button" hidden>Отключить кабинет</button>
+  </main>
+</body>
+</html>

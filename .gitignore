@@ -1,7 +1,9 @@
-data/state.json
-data/.vault.key
-data/credentials.enc
-data/*.tmp
-*.log
-.DS_Store
+.venv/
+.cache/
+.env
+.data/
+__pycache__/
+.pytest_cache/
 node_modules/
+dist/
+work/

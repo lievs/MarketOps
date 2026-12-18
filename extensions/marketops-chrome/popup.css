@@ -1,0 +1,12 @@
+:root { font: 13px/1.45 system-ui, sans-serif; color: #252137; background: #faf8ff; }
+body { width: 301px; margin: 0; }
+main { padding: 15px; display: grid; gap: 9px; }
+h1 { font-size: 20px; margin: 0; }
+p { margin: 0; }
+.muted { color: #565369; font-size: 12px; }
+button { background: #7138d4; color: white; border: 0; border-radius: 6px; padding: 8px 10px; cursor: pointer; font: inherit; }
+button:disabled { opacity: .48; cursor: default; }
+button.text { background: transparent; color: #5e2cae; padding: 0; text-align: left; }
+.check { display: flex; align-items: center; gap: 6px; }
+#message { background: #edf7ef; padding: 7px; border-radius: 6px; }
+#message[data-error="true"] { background: #fbecee; color: #972437; }

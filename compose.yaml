@@ -1,0 +1,35 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: marketops
+      POSTGRES_PASSWORD: ${MARKETOPS_DB_PASSWORD:-marketops_local}
+      POSTGRES_DB: marketops
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U marketops -d marketops"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+    volumes:
+      - db_data:/var/lib/postgresql/data
+  app:
+    build: .
+    environment:
+      DATABASE_URL: postgresql+asyncpg://marketops:${MARKETOPS_DB_PASSWORD:-marketops_local}@db:5432/marketops
+      MARKETOPS_DEMO: ${MARKETOPS_DEMO:-1}
+      MARKETOPS_TELEGRAM_TOKEN: ${MARKETOPS_TELEGRAM_TOKEN:-}
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "127.0.0.1:${MARKETOPS_PORT:-3000}:3000"
+    volumes:
+      - app_data:/var/lib/marketops
+    healthcheck:
+      test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:3000/health')"]
+      interval: 5s
+      timeout: 3s
+      retries: 15
+volumes:
+  db_data:
+  app_data:

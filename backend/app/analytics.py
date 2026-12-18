@@ -1,0 +1,307 @@
+from collections import defaultdict
+from datetime import date, datetime, timedelta
+from decimal import Decimal, ROUND_HALF_UP
+from zoneinfo import ZoneInfo
+
+from .store import records
+from .wb_reports import covers, daily_operations, finance_report, wb_ads_for_days
+from .wb_data import stream_statuses
+
+ZERO = Decimal(0)
+HUNDRED = Decimal(100)
+CENT = Decimal("0.01")
+COSTS = ("cogs", "commissions", "logistics", "storage", "acceptance", "penalties", "ad_spend")
+MARKETPLACE_COSTS = COSTS[1:]
+FIELDS = ("orders_units", "orders_revenue", "sales_units", "sales_revenue", "returns",
+          "returns_units", "carts", "impressions", "clicks", *COSTS)
+PERCENTAGE_POINTS = {"drr_orders_pct", "drr_sales_pct", "margin_pct"}
+
+
+def clock(cabinet):
+    return datetime.now(ZoneInfo(cabinet.timezone))
+
+
+def rounded(value):
+    return str(value.quantize(CENT, rounding=ROUND_HALF_UP)) if value is not None else None
+
+
+def divide(numerator, denominator, scale=1):
+    if numerator is None or denominator is None or denominator == 0:
+        return None
+    return numerator / denominator * scale
+
+
+def total(rows, key):
+    if not rows or any(row.get(key) is None for row in rows):
+        return None
+    return sum((Decimal(row[key]) for row in rows), ZERO)
+
+
+def aggregate(rows):
+    values = {field: total(rows, field) for field in FIELDS}
+    sales, returns, spend = (values[field] for field in ("sales_revenue", "returns", "ad_spend"))
+    revenue = sales - returns if sales is not None and returns is not None else None
+    profit = None
+    if revenue is not None and all(values[cost] is not None for cost in MARKETPLACE_COSTS):
+        profit = revenue - sum(values[cost] for cost in MARKETPLACE_COSTS)
+    return values | {
+        "net_revenue": revenue,
+        "margin_rub": profit,
+        "margin_pct": divide(profit, revenue, HUNDRED) if revenue is not None and revenue > 0 else None,
+        "drr_orders_pct": divide(spend, values["orders_revenue"], HUNDRED),
+        "drr_sales_pct": divide(spend, sales, HUNDRED),
+        "ctr_pct": divide(values["clicks"], values["impressions"], HUNDRED),
+    }
+
+
+def compare(current, previous):
+    result = {}
+    for name, value in current.items():
+        baseline = previous.get(name)
+        change = value - baseline if value is not None and baseline is not None else None
+        is_pp = name in PERCENTAGE_POINTS or name == "ctr_pct"
+        result[name] = {
+            "value": rounded(value),
+            "previous_value": rounded(baseline),
+            "change_pct": rounded(divide(change, abs(baseline), HUNDRED)) if baseline and not is_pp else None,
+            "change_pp": rounded(change) if is_pp else None,
+            "status": "complete" if value is not None else "pending",
+        }
+    return result
+
+
+async def daily_rows(db, cabinet, start, end, category=None, subject=None):
+    live_wb = cabinet.marketplace == "wildberries" and not cabinet.demo
+    imported = await records(db, cabinet, "daily", since=str(start), until=str(end),
+                             category=None if live_wb else category, subject=subject)
+    return await daily_operations(db, cabinet, start, end, imported, category, subject) if live_wb else imported
+
+
+def period_status(rows, values):
+    return "pending" if not rows else ("partial" if any(value is None for value in values.values()) else "complete")
+
+
+async def wb_totals(db, cabinet, start, end, category=None):
+    if cabinet.marketplace != "wildberries" or cabinet.demo:
+        return {}, {}
+    if category is None:
+        ads = await wb_ads_for_days(db, cabinet, start, end)
+    else:
+        breakdown = await wb_ads_for_days(db, cabinet, start, end, by_category=True)
+        ads = {day: {"ad_spend": stats["ad_spend"]} for (day, name), stats in breakdown.items() if name == category}
+    return ads, await finance_report(db, cabinet, start, end, category, daily=True)
+
+
+def apply_wb_totals(values, ads, finance):
+    if ads:
+        values.update(ads)
+        values["drr_orders_pct"] = divide(ads["ad_spend"], values["orders_revenue"], HUNDRED)
+        values["drr_sales_pct"] = divide(ads["ad_spend"], values["sales_revenue"], HUNDRED)
+        if "clicks" in ads:
+            values["ctr_pct"] = divide(ads["clicks"], ads["impressions"], HUNDRED)
+    if finance:
+        values.update({key: finance[key] for key in ("margin_rub", "margin_pct")})
+    return values
+
+
+async def pulse(db, cabinet, day, category=None):
+    previous_day = day - timedelta(days=1)
+    by_day = defaultdict(list)
+    for row in await daily_rows(db, cabinet, previous_day, day):
+        by_day[row.day].append(row.payload)
+    current, previous = by_day[str(day)], by_day[str(previous_day)]
+    ads, finance = await wb_totals(db, cabinet, previous_day, day)
+    a = apply_wb_totals(aggregate(current), ads.get(str(day)), finance.get(str(day)))
+    b = apply_wb_totals(aggregate(previous), ads.get(str(previous_day)), finance.get(str(previous_day)))
+    categories = sorted({row["category"] for row in current + previous if not category or row["category"] == category})
+    ads_by_category, finance_by_category = {}, {}
+    if cabinet.marketplace == "wildberries" and not cabinet.demo and categories:
+        ads_by_category = await wb_ads_for_days(db, cabinet, previous_day, day, by_category=True)
+        finance_by_category = await finance_report(db, cabinet, previous_day, day, daily=True, by_category=True)
+
+    def category_totals(rows, report_date, name):
+        key = (str(report_date), name)
+        ads = ads_by_category.get(key)
+        return apply_wb_totals(aggregate([row for row in rows if row["category"] == name]),
+                               {"ad_spend": ads["ad_spend"]} if ads is not None else None, finance_by_category.get(key))
+    return {
+        "cabinet_id": cabinet.id,
+        "date": str(day),
+        "comparison_date": str(previous_day),
+        "timezone": cabinet.timezone,
+        "currency": "RUB",
+        "status": period_status(current, a),
+        "totals": compare(a, b),
+        "categories": [
+            {"category_id": name, "metrics": compare(
+                category_totals(current, day, name),
+                category_totals(previous, previous_day, name),
+            )}
+            for name in categories
+        ],
+    }
+
+
+async def series(db, cabinet, start, end, category=None):
+    by_day = defaultdict(list)
+    for row in await daily_rows(db, cabinet, start, end, category):
+        by_day[row.day].append(row.payload)
+    result = []
+    ads, finance = await wb_totals(db, cabinet, start, end, category)
+    for offset in range((end - start).days + 1):
+        day = str(start + timedelta(days=offset))
+        rows = by_day[day]
+        totals = apply_wb_totals(aggregate(rows), ads.get(day), finance.get(day))
+        result.append({"date": day, "status": period_status(rows, totals),
+                       "metrics": {key: rounded(value) for key, value in totals.items()}})
+    return result
+
+
+def ad_totals(rows):
+    impressions, clicks, spend, orders = (total(rows, key) for key in (
+        "impressions", "clicks", "spend", "orders_revenue"))
+    values = {
+        "impressions": impressions, "clicks": clicks, "ad_spend": spend, "orders_revenue": orders,
+        "drr_orders_pct": divide(spend, orders, HUNDRED), "ctr_pct": divide(clicks, impressions, HUNDRED),
+        "cpc": divide(spend, clicks), "carts": total(rows, "carts"),
+    }
+    return {key: rounded(value) for key, value in values.items()}
+
+
+async def advertising(db, cabinet, start, end):
+    by_campaign_day = defaultdict(list)
+    for row in await records(db, cabinet, "ad_fact", since=str(start), until=str(end)):
+        by_campaign_day[row.subject, row.day].append(row.payload)
+    by_day, by_campaign = defaultdict(list), defaultdict(list)
+    for (subject, day), facts in by_campaign_day.items():
+        daily = next((fact for fact in facts if fact["hour"] is None), None)
+        selected = [daily] if daily is not None else facts
+        by_day[day].extend(selected)
+        by_campaign[subject].extend(selected)
+    campaign_rows = await records(db, cabinet, "campaign")
+    series = []
+    for offset in range((end - start).days + 1):
+        day = str(start + timedelta(days=offset))
+        series.append({"date": day, "status": "partial" if by_day[day] else "pending",
+                       "metrics": ad_totals(by_day[day])})
+    return {
+        "date_from": str(start), "date_to": str(end),
+        "first_data_date": min((day for day, facts in by_day.items() if facts), default=None),
+        "last_data_date": max((day for day, facts in by_day.items() if facts), default=None),
+        "totals": ad_totals([fact for facts in by_day.values() for fact in facts]),
+        "campaign_count": len(campaign_rows),
+        "campaigns_with_data": len(by_campaign),
+        "campaigns": {subject: ad_totals(facts) for subject, facts in by_campaign.items()},
+        "items": series,
+    }
+
+
+async def abc(db, cabinet, start, end, metric, category=None):
+    grouped = defaultdict(list)
+    for row in await daily_rows(db, cabinet, start, end, category):
+        grouped[row.subject].append(row.payload)
+    ledger = await finance_report(db, cabinet, start, end, category, by_sku=True) if (
+        metric == "margin_rub" and cabinet.marketplace == "wildberries" and not cabinet.demo) else {}
+    ranked = [(sku, rows[-1]["name"], rows[-1]["category"], (
+        ledger[sku][metric] if sku in ledger else aggregate(rows)[metric])) for sku, rows in grouped.items()]
+    ranked.sort(key=lambda item: (item[3] is None, -(item[3] or ZERO), item[0]))
+    denominator = sum((max(item[3] or ZERO, ZERO) for item in ranked), ZERO)
+    cumulative = ZERO
+    result = []
+    for sku, name, category, value in ranked:
+        group = None
+        if value is not None:
+            group = "C"
+            if value > 0:
+                group = "A" if cumulative < denominator * Decimal(".80") else (
+                    "B" if cumulative < denominator * Decimal(".95") else "C")
+                cumulative += value
+        result.append({"sku": sku, "name": name, "category": category, "value": rounded(value), "group": group,
+                       "share_pct": rounded(divide(max(value, ZERO), denominator, HUNDRED)) if value is not None else None})
+    return result
+
+
+async def pnl(db, cabinet, start, end, category=None, sku=None):
+    if cabinet.marketplace == "wildberries" and not cabinet.demo:
+        ledger = await finance_report(db, cabinet, start, end, category, sku)
+        if ledger:
+            return [{"month": month, "source": "wb_finance", "status": "complete",
+                     "metrics": {key: rounded(value) for key, value in totals.items()}}
+                    for month, totals in ledger.items()]
+    grouped = defaultdict(list)
+    for row in await daily_rows(db, cabinet, start, end, category, sku):
+        grouped[row.day[:7]].append(row.payload)
+    return [
+        {"month": month, "status": period_status(rows, totals),
+         "metrics": {key: rounded(totals[key]) for key in ("sales_revenue", "returns", "net_revenue",
+                                                            *COSTS, "margin_rub", "margin_pct")}}
+        for month, rows in sorted(grouped.items())
+        for totals in [aggregate(rows)]
+    ]
+
+
+async def inventory(db, cabinet, view_days=None):
+    today = clock(cabinet).date()
+    sales = defaultdict(dict)
+    for row in await daily_rows(db, cabinet, today - timedelta(days=30), today - timedelta(days=1)):
+        units = row.payload.get("sales_units")
+        returns = row.payload.get("returns_units")
+        if units is not None and returns is not None:
+            sales[row.subject][row.day] = units - returns
+    sale_coverage = (await stream_statuses(db, cabinet)).get("sales") if cabinet.marketplace == "wildberries" and not cabinet.demo else None
+    policies = {row.key: row.payload for row in await records(db, cabinet, "stock_policy")}
+    result = []
+    for row in await records(db, cabinet, "product"):
+        product = row.payload
+        policy = policies.get(row.key, {})
+        days = view_days if view_days is not None else policy.get("lookback_days", 14)
+        live_wb = cabinet.marketplace == "wildberries" and not cabinet.demo
+        if live_wb:
+            days = 14
+        window = [sales[row.key].get(str(day), 0 if covers(sale_coverage, str(day)) else None)
+                  for offset in range(1, days + 1) for day in [today - timedelta(days=offset)]]
+        rate = None if any(value is None for value in window) else Decimal(max(0, sum(window))) / days
+        stock = product["stock"]
+        effective = Decimal(stock) if stock is not None else None
+        if live_wb:
+            warehouse, outbound, inbound, buyout = (
+                product.get(key) for key in ("stock_wb", "in_way_to_client", "in_way_from_client", "buyout_pct_14"))
+            effective = None
+            if warehouse is not None and outbound is not None and inbound is not None and (buyout is not None or not outbound):
+                effective = Decimal(warehouse) + Decimal(outbound) * Decimal(buyout or 0) / HUNDRED + Decimal(inbound)
+        cover = divide(effective, rate) if rate is not None and effective is not None else None
+        threshold = Decimal(policy.get("excess_days") or 60)
+        is_excess = (cover is not None and cover > threshold) or (rate == 0 and effective is not None and effective > 0)
+        low = policy.get("low_units")
+        low_days = policy.get("low_days")
+        critical = policy.get("critical_units")
+        is_low = (low is not None and stock is not None and stock <= low) or (
+            low_days is not None and cover is not None and cover <= Decimal(low_days))
+        status = "critical" if critical is not None and stock is not None and stock <= critical else (
+            "low" if is_low else "unknown" if rate is None or effective is None else
+            "no_sales" if rate == 0 else "overstock" if is_excess else "ok")
+        result.append(product | {"coverage_days": rounded(cover), "sales_per_day": rounded(rate),
+                      "status": status, "lookback_days": days, "effective_stock": rounded(effective),
+                      "is_excess": is_excess, "excess_days_threshold": rounded(threshold),
+                      "retail_value": rounded(Decimal(product["price"]) * stock) if product["price"] is not None and stock is not None else None,
+                      "capital": rounded(Decimal(product["unit_cost"]) * stock) if product["unit_cost"] is not None and stock is not None else None,
+                      "policy": policy})
+    return result
+
+
+async def impact(db, cabinet, event, days):
+    day = datetime.fromisoformat(event["occurred_at"]).astimezone(ZoneInfo(cabinet.timezone)).date()
+    sku = event.get("sku")
+    before = await daily_rows(db, cabinet, day - timedelta(days=days), day - timedelta(days=1), subject=sku)
+    end = day + timedelta(days=days)
+    after = await daily_rows(db, cabinet, day + timedelta(days=1), end, subject=sku)
+    current, previous = aggregate([row.payload for row in after]), aggregate([row.payload for row in before])
+    keys = ("ctr_pct", "carts", "orders_units", "drr_orders_pct", "margin_rub")
+    return {
+        "before": {"from": str(day - timedelta(days=days)), "to": str(day - timedelta(days=1))},
+        "after": {"from": str(day + timedelta(days=1)), "to": str(end)},
+        "status": "pending" if end >= clock(cabinet).date() else (
+            "complete" if len({row.day for row in before}) == len({row.day for row in after}) == days
+            and all(current[key] is not None and previous[key] is not None for key in keys) else "partial"),
+        "metrics": compare({key: current[key] for key in keys}, previous),
+    }
