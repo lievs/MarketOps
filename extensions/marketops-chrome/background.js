@@ -12,6 +12,7 @@ function wbSku(url) {
 
 function marketOpsPattern(origin) {
   const url = new URL(origin)
+  if (url.origin === 'https://wms-imba.ru') return 'https://wms-imba.ru/*'
   if (url.protocol === 'https:' && url.hostname.endsWith('.preview.chatgpt.site')) return `${origin}/*`
   if (url.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(url.hostname)) {
     return `http://${url.hostname}/*`

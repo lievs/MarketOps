@@ -11,6 +11,7 @@ let connected = false
 function tabOriginPattern(url) {
   if (!url) return null
   const parsed = new URL(url)
+  if (parsed.origin === 'https://wms-imba.ru') return 'https://wms-imba.ru/*'
   if (parsed.protocol === 'https:' && parsed.hostname.endsWith('.preview.chatgpt.site')) return `${parsed.origin}/*`
   if (parsed.protocol === 'http:' && ['localhost', '127.0.0.1'].includes(parsed.hostname)) return `http://${parsed.hostname}/*`
   return null
