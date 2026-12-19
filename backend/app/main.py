@@ -3,7 +3,7 @@ import logging
 import os
 import secrets
 from contextlib import asynccontextmanager, suppress
-from datetime import datetime, date, timedelta
+from datetime import UTC, datetime, date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
@@ -27,7 +27,8 @@ from .finance_load import ACTIVE as LOAD_ACTIVE, KIND as FINANCE_LOAD, MIN_INTER
 from .ingest import audit, ingest
 from .models import (Account, AccountName, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
                      NotificationPreferences, PriceSample, Rule, TelegramDiscovery, TelegramInput)
-from .notification_content import EVENTS, METRICS, digest_text, enabled, event_for_key, preferences
+from .notification_content import (EVENTS, METRICS, delivery_status, digest_text, enabled,
+                                   event_for_key, notification_deliveries, preferences, telegram_recipients)
 from .providers import PROVIDERS, ProviderError, telegram, telegram_read, wb_public_prices
 from .reconciliation import ACT_KIND, MAX_BYTES as MAX_ACT_BYTES, extract_act, reconcile_act, save_act
 from .security import (COOKIE, check_csrf, current_user, decrypt, encrypt, login,
@@ -104,12 +105,14 @@ async def sync_cabinet(db, cabinet):
 
 async def deliver(cabinet_id):
     delivered = await deliver_one(cabinet_id)
-    if delivered and delivered.startswith("digest:"):
-        await deliver_one(cabinet_id, followup="digest-alerts:" + delivered.split(":", 1)[1])
+    if delivered:
+        key, chat_id, status = delivered
+        if status == "sent" and key.startswith("digest:"):
+            await deliver_one(cabinet_id, followup="digest-alerts:" + key.split(":", 1)[1], recipient=chat_id)
     return bool(delivered)
 
 
-async def deliver_one(cabinet_id, *, followup=None):
+async def deliver_one(cabinet_id, *, followup=None, recipient=None):
     async with cabinet_lock(cabinet_id), Session.begin() as db:
         cabinet = await db.get(Cabinet, cabinet_id, with_for_update=True)
         if cabinet is None:
@@ -122,6 +125,8 @@ async def deliver_one(cabinet_id, *, followup=None):
             return
         settings = await preferences(db, cabinet)
         candidate = None
+        recipients = set(telegram_recipients(destination))
+        now = timestamp()
         if followup:
             row = await get(db, cabinet, "notification", followup)
             rows = [row] if row else []
@@ -129,33 +134,55 @@ async def deliver_one(cabinet_id, *, followup=None):
             rows = await records(db, cabinet, "notification")
             rows.sort(key=lambda row: row.payload["created_at"])
         for row in rows:
-            if row.payload["status"] != "queued" or row.payload["chat_id"] != destination.payload["chat_id"]:
+            if row.payload["status"] != "queued":
                 continue
             event = row.payload.get("event") or event_for_key(row.key)
-            if not enabled(settings, event):
-                row.payload = row.payload | {"status": "skipped", "updated_at": timestamp()}
-                continue
+            deliveries = notification_deliveries(row.payload)
+            retry_at = row.payload.get("retry_at", {})
+            available = [chat for chat, state in deliveries.items() if state == "queued"]
+            for chat in available:
+                if chat not in recipients or not enabled(settings, event):
+                    deliveries[chat] = "skipped"
             if event == "digest_alerts":
                 parent = await get(db, cabinet, "notification", "digest:" + row.key.split(":", 1)[1])
-                if not parent or parent.payload["status"] != "sent":
-                    continue
+                parent_statuses = notification_deliveries(parent.payload) if parent else {}
+                for chat in available:
+                    if parent_statuses.get(chat) in {"failed", "skipped"} or chat not in parent_statuses:
+                        deliveries[chat] = "skipped"
+            if deliveries != notification_deliveries(row.payload):
+                row.payload = row.payload | {"deliveries": deliveries, "status": delivery_status(deliveries), "updated_at": now}
+            chat_id = next((chat for chat in available if deliveries[chat] == "queued" and retry_at.get(chat, "") <= now
+                            and (recipient is None or chat == recipient)
+                            and (event != "digest_alerts" or parent_statuses.get(chat) == "sent")), None)
+            if chat_id is None:
+                continue
             candidate = row
-            if event == "digest":
+            if event == "digest" and not row.payload["attempts"]:
                 report = await analytics.pulse(db, cabinet, date.fromisoformat(row.key.split(":", 1)[1]))
                 row.payload = row.payload | {"text": digest_text(cabinet.name, report, settings)}
+            deliveries[chat_id] = "unknown"
+            row.payload = row.payload | {"deliveries": deliveries, "status": delivery_status(deliveries),
+                                         "attempts": row.payload["attempts"] + 1, "updated_at": now}
             break
         if candidate is None:
             return
         key, partner = candidate.key, candidate.payload
-        candidate.payload = partner | {"status": "unknown", "attempts": partner["attempts"] + 1}
-    status = await telegram(token, partner["chat_id"], partner["text"])
+    status = await telegram(token, chat_id, partner["text"])
     async with cabinet_lock(cabinet_id), Session.begin() as db:
         cabinet = await db.get(Cabinet, cabinet_id, with_for_update=True)
         if cabinet:
             row = await get(db, cabinet, "notification", key)
             if row is not None:
-                row.payload = row.payload | {"status": status, "updated_at": timestamp()}
-    return key if status == "sent" else None
+                deliveries = notification_deliveries(row.payload)
+                deliveries[chat_id] = status
+                retry_at = dict(row.payload.get("retry_at", {}))
+                if status == "queued":
+                    retry_at[chat_id] = (datetime.now(UTC) + timedelta(seconds=60)).isoformat(timespec="seconds")
+                else:
+                    retry_at.pop(chat_id, None)
+                row.payload = row.payload | {"deliveries": deliveries, "status": delivery_status(deliveries),
+                                             "retry_at": retry_at, "updated_at": timestamp()}
+    return key, chat_id, status
 
 
 async def scheduler():
@@ -875,6 +902,8 @@ async def notifications(context=Depends(scoped), user=Depends(current_user)):
     if user.id != context[1].owner_id:
         for item in items:
             item.pop("chat_id", None)
+            item.pop("deliveries", None)
+            item.pop("retry_at", None)
     return {"items": items}
 
 
@@ -929,8 +958,12 @@ async def read_telegram(token, method, **params):
 @cabinets.get("/telegram")
 async def telegram_status(context=Depends(owner_scope)):
     destination = await get(*context, "settings", "telegram")
-    return {"chat_id": destination.payload["chat_id"] if destination else None,
-            "token_configured": bool(telegram_token(destination)), "digest_time": context[1].digest_time}
+    chats = telegram_recipients(destination)
+    result = {"chat_id": chats[0] if chats else None,
+              "token_configured": bool(telegram_token(destination)), "digest_time": context[1].digest_time}
+    if destination and "chat_ids" in destination.payload:
+        result["chat_ids"] = chats
+    return result
 
 
 @cabinets.post("/telegram/chats")
@@ -951,25 +984,38 @@ async def telegram_chats(body: TelegramDiscovery, context=Depends(scoped)):
 async def telegram_settings(body: TelegramInput, context=Depends(scoped)):
     destination = await get(*context, "settings", "telegram")
     token = body.bot_token or telegram_token(destination)
-    await read_telegram(token, "getChat", chat_id=body.chat_id)
+    chats = body.chat_ids if body.chat_ids is not None else [body.chat_id]
+    for chat_id in chats:
+        await read_telegram(token, "getChat", chat_id=chat_id)
     encrypted = encrypt({"bot_token": body.bot_token}) if body.bot_token else (
         destination.payload.get("encrypted_token") if destination else None)
-    await put(*context, "settings", "telegram", {"chat_id": body.chat_id, "encrypted_token": encrypted})
+    values = {"chat_id": chats[0], "encrypted_token": encrypted}
+    if body.chat_ids is not None:
+        values["chat_ids"] = chats
+    await put(*context, "settings", "telegram", values)
     if body.digest_time is not None:
         context[1].digest_time = body.digest_time
-    return {"chat_id": body.chat_id, "token_configured": True, "digest_time": context[1].digest_time}
+    result = {"chat_id": chats[0], "token_configured": True, "digest_time": context[1].digest_time}
+    if body.chat_ids is not None:
+        result["chat_ids"] = chats
+    return result
 
 
 @cabinets.post("/telegram/test")
 async def telegram_test(context=Depends(scoped)):
     destination = await get(*context, "settings", "telegram")
     token = telegram_token(destination)
-    if not destination or not token:
+    chats = telegram_recipients(destination)
+    if not chats or not token:
         raise HTTPException(422, "Сначала сохраните настройки Telegram.")
-    result = await telegram(token, destination.payload["chat_id"], f"MarketOps · {context[1].name}\nТест уведомлений.")
-    if result != "sent":
+    statuses = {}
+    for chat_id in chats:
+        statuses[chat_id] = await telegram(token, chat_id, f"MarketOps · {context[1].name}\nТест уведомлений.")
+    if len(chats) > 1:
+        return {"status": delivery_status(statuses), "deliveries": statuses}
+    if statuses[chats[0]] != "sent":
         raise HTTPException(502, "Telegram не подтвердил доставку. Проверьте, что бот может писать в выбранный чат.")
-    return {"status": result}
+    return {"status": "sent"}
 
 
 api.include_router(cabinets)

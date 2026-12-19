@@ -1245,7 +1245,7 @@ const streamErrors: Record<string, string> = {
   provider_invalid_response: 'Не удалось прочитать ответ WB',
 }
 
-type TelegramStatus = { chat_id: string | null; token_configured: boolean; digest_time: string }
+type TelegramStatus = { chat_id: string | null; chat_ids?: string[]; token_configured: boolean; digest_time: string }
 
 function TelegramPanel({ root, timezone }: { root: string; timezone: string }) {
   const [revision, setRevision] = useState(0)
@@ -1256,18 +1256,22 @@ function TelegramPanel({ root, timezone }: { root: string; timezone: string }) {
   const [feedback, setFeedback] = useState('')
   const status = useQuery<TelegramStatus>(root + '/telegram', revision)
   const { busy, error, run } = useAction()
-  const currentChat = chat ?? status.value?.chat_id ?? ''
+  const currentChat = chat ?? status.value?.chat_ids?.join('\n') ?? status.value?.chat_id ?? ''
+  const chatIds = currentChat.split(/[\s,;]+/).filter(Boolean)
+  function addChat(id: string) {
+    if (id && !chatIds.includes(id)) setChat([...chatIds, id].join('\n'))
+  }
   return <Panel title="Telegram" detail="Ежедневная сводка и алерты по правилам">
     <ol className="telegram-guide">
       <li>Создайте бота через <a href="https://t.me/BotFather" target="_blank" rel="noreferrer">@BotFather</a> и скопируйте токен.</li>
       <li>Напишите боту <strong>/start</strong>. Для группы добавьте бота и отправьте команду в группе.</li>
-      <li>Найдите чат, сохраните настройки и отправьте тест.</li>
+      <li>Добавьте получателей. Каждый получатель должен сначала отправить боту <strong>/start</strong>.</li>
     </ol>
     <form className="form" onSubmit={event => {
       event.preventDefault()
       void run(async () => {
         setFeedback('')
-        await api(root + '/telegram', 'PUT', { chat_id: currentChat, bot_token: token.trim() || null, digest_time: schedule ?? status.value?.digest_time ?? '09:00' })
+        await api(root + '/telegram', 'PUT', { chat_ids: chatIds, bot_token: token.trim() || null, digest_time: schedule ?? status.value?.digest_time ?? '09:00' })
         setToken(''); setFeedback('Настройки сохранены'); setRevision(value => value + 1)
       })
     }}>
@@ -1275,13 +1279,13 @@ function TelegramPanel({ root, timezone }: { root: string; timezone: string }) {
         onChange={event => setToken(event.target.value)} autoComplete="new-password"
         placeholder={status.value?.token_configured ? 'Токен уже настроен' : 'Токен от BotFather'} /></Field>
       <div className="form-row">
-        <Field label="ID чата"><input className="field" inputMode="numeric" value={currentChat}
-          onChange={event => setChat(event.target.value)} pattern="-?[0-9]+" required /></Field>
+        <Field label="Получатели · ID чатов"><textarea className="field" rows={3} value={currentChat}
+          placeholder="Один ID на строку" onChange={event => setChat(event.target.value)} required /></Field>
         <Field label={`Сводка ежедневно · ${timezone}`}><input className="field" type="time"
           value={schedule ?? status.value?.digest_time ?? '09:00'} onChange={event => setSchedule(event.target.value)} required /></Field>
       </div>
-      {choices.length > 1 && <Field label="Найденные чаты"><select className="field" value={currentChat} onChange={event => setChat(event.target.value)}>
-        <option value="">Выберите чат</option>{choices.map(item => <option value={item.id} key={item.id}>{item.title} · {item.id}</option>)}
+      {choices.length > 0 && <Field label="Добавить найденный чат"><select className="field" value="" onChange={event => addChat(event.target.value)}>
+        <option value="">Выберите чат</option>{choices.map(item => <option value={item.id} key={item.id} disabled={chatIds.includes(item.id)}>{item.title} · {item.id}</option>)}
       </select></Field>}
       {(error || status.error) && <div className="error" role="alert">{error || status.error}</div>}
       {feedback && <span className="success" role="status">{feedback}</span>}
@@ -1290,14 +1294,17 @@ function TelegramPanel({ root, timezone }: { root: string; timezone: string }) {
           setFeedback('')
           const data = await api<List<{ id: string; title: string }>>(root + '/telegram/chats', 'POST', { bot_token: token.trim() || null })
           setChoices(data.items)
-          if (data.items.length === 1) setChat(data.items[0].id)
+          if (data.items.length === 1) addChat(data.items[0].id)
           if (!data.items.length) setFeedback('Чаты не найдены. Напишите боту /start и повторите поиск.')
         })}>Найти чат</button>
         <button className="button primary" disabled={busy}>Сохранить</button>
         <button type="button" className="button" disabled={busy || !status.value?.chat_id || !status.value?.token_configured} onClick={() => void run(async () => {
           setFeedback('')
-          await api(root + '/telegram/test', 'POST', {})
-          setFeedback('Тестовое сообщение отправлено')
+          const result = await api<{ status: string; deliveries?: Record<string, string> }>(root + '/telegram/test', 'POST', {})
+          const deliveries = Object.entries(result.deliveries ?? {})
+          const missing = deliveries.filter(([, value]) => value !== 'sent').map(([id]) => id)
+          if (missing.length) throw new Error(`Тест доставлен: ${deliveries.length - missing.length} из ${deliveries.length}. Проверьте чаты: ${missing.join(', ')}.`)
+          setFeedback(deliveries.length ? `Тест отправлен в ${deliveries.length} чатов` : 'Тестовое сообщение отправлено')
         })}>Отправить тест</button>
       </div>
     </form>

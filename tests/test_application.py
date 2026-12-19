@@ -353,27 +353,54 @@ class MarketOpsTest(unittest.TestCase):
         stock = {"sku": "A101", "name": "Товар", "stock": 50, "status": "overstock", "policy": {},
                  "price": "100", "is_excess": True, "coverage_days": "75",
                  "sales_per_day": "1", "effective_stock": "75"}
+        items = [stock]
         cabinet_id = self.root.rsplit("/", 1)[-1]
-        with patch("app.automation.inventory", AsyncMock(return_value=[stock])), patch(
+        with patch("app.automation.inventory", AsyncMock(return_value=items)), patch(
             "app.main.telegram", AsyncMock(return_value="sent")
         ) as send:
             self.request("POST", "/sync-runs", {})
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(send.await_count, 2)
             self.assertIn("Рука на пульсе", send.await_args_list[0].args[2])
-            self.assertIn("Избыток остатков · Товар (A101)", send.await_args_list[1].args[2])
+            self.assertIn("Избыток товара:\nТовар (A101) — 75 дн.", send.await_args_list[1].args[2])
             self.request("POST", "/sync-runs", {})
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(send.await_count, 2)
             stock.update(status="ok", is_excess=False, coverage_days="20")
             self.request("POST", "/sync-runs", {})
             self.client.portal.call(deliver, cabinet_id)
-            self.assertIn("Алерт закрыт · Избыток остатков", send.await_args.args[2])
+            self.assertIn("Избыток устранён:\nТовар (A101)", send.await_args.args[2])
             stock.update(status="overstock", is_excess=True, coverage_days="70")
+            items.append(stock | {"sku": "A102", "name": "Другой товар", "coverage_days": "81"})
             self.request("POST", "/sync-runs", {})
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(send.await_count, 4)
-            self.assertIn("70 дн. запаса", send.await_args.args[2])
+            self.assertIn("Избыток товара:\nТовар (A101) — 70 дн.\nДругой товар (A102) — 81 дн.", send.await_args.args[2])
+
+    def test_telegram_sends_each_daily_message_to_multiple_chats(self):
+        from app.main import deliver
+
+        self.request("PUT", "/notification-preferences", {
+            "digest_enabled": True, "metrics": ["orders_units"], "events": ["overstock"],
+        })
+        with patch("app.main.telegram_read", AsyncMock(return_value={"id": 42})):
+            result = self.request("PUT", "/telegram", {
+                "bot_token": "123456789:" + "a" * 35, "chat_ids": ["42", "42", "-10042"], "digest_time": "00:00",
+            })
+        self.assertEqual(result["chat_ids"], ["42", "-10042"])
+        self.assertEqual(self.request("GET", "/telegram")["chat_ids"], ["42", "-10042"])
+        cabinet_id = self.root.rsplit("/", 1)[-1]
+        with patch("app.automation.inventory", AsyncMock(return_value=[])), patch(
+            "app.main.telegram", AsyncMock(return_value="sent")
+        ) as send:
+            self.request("POST", "/sync-runs", {})
+            for _ in range(3):
+                self.client.portal.call(deliver, cabinet_id)
+            deliveries = [(call.args[1], " · Алерты · " in call.args[2]) for call in send.await_args_list]
+            self.assertEqual(deliveries, [("42", False), ("42", True), ("-10042", False), ("-10042", True)])
+        with patch("app.main.telegram", AsyncMock(side_effect=["failed", "sent"])):
+            self.assertEqual(self.request("POST", "/telegram/test", {}),
+                             {"status": "partial", "deliveries": {"42": "failed", "-10042": "sent"}})
 
     def test_telegram_discovers_and_saves_chat_without_exposing_credentials(self):
         fixture = "123456789:" + "a" * 35

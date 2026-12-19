@@ -32,6 +32,29 @@ async def preferences(db, cabinet):
     return NotificationPreferences.model_validate(row.payload) if row else NotificationPreferences()
 
 
+def telegram_recipients(destination):
+    if destination is None:
+        return []
+    chat_id = destination.payload.get("chat_id")
+    return destination.payload.get("chat_ids") or ([chat_id] if chat_id else [])
+
+
+def notification_deliveries(payload):
+    if "deliveries" in payload:
+        return dict(payload["deliveries"])
+    chat_id = payload.get("chat_id")
+    return {chat_id: payload["status"]} if chat_id else {}
+
+
+def delivery_status(deliveries):
+    states = set(deliveries.values())
+    if "queued" in states:
+        return "queued"
+    if len(states) == 1:
+        return states.pop()
+    return "partial" if "sent" in states else "unknown" if "unknown" in states else "failed"
+
+
 def event_for_key(key):
     return PREFIX_EVENTS.get(key.split(":", 1)[0])
 
@@ -65,17 +88,30 @@ def digest_text(name, report, settings):
     return "\n".join(lines)
 
 
-def alerts_text(name, day, alerts):
-    title = f"{name} · Алерты · {day:%d.%m.%Y}"
-    if not alerts:
-        return title + "\nАктивных алертов и новых событий нет."
-    lines = [title]
+def bounded_text(title, lines):
+    result = [title]
     length = len(title.encode("utf-16-le")) // 2
-    for index, alert in enumerate(alerts):
-        line = "• " + " ".join(alert.splitlines())
+    for index, line in enumerate(lines):
         length += len(line.encode("utf-16-le")) // 2 + 1
         if length > 4000:
-            lines.append(f"Ещё {len(alerts) - index} · в MarketOps")
+            result.append(f"Ещё {len(lines) - index} строк · в MarketOps")
             break
-        lines.append(line)
-    return "\n".join(lines)
+        result.append(line)
+    return "\n".join(result)
+
+
+def excess_lines(active, resolved=()):
+    lines = []
+    if active:
+        lines.extend(["Избыток товара:", *active])
+    if resolved:
+        lines.extend(["Избыток устранён:", *resolved])
+    return lines
+
+
+def alerts_text(name, day, alerts, excess=()):
+    title = f"{name} · Алерты · {day:%d.%m.%Y}"
+    if not alerts and not excess:
+        return title + "\nАктивных алертов и новых событий нет."
+    lines = ["• " + " ".join(alert.splitlines()) for alert in alerts]
+    return bounded_text(title, [*excess_lines(excess), *lines])

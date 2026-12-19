@@ -2,11 +2,13 @@ import operator
 import os
 from datetime import datetime, timedelta
 from decimal import Decimal
+from uuid import uuid4
 
 from .analytics import CENT, HUNDRED, clock, divide, inventory, pulse, total
 from .db import timestamp
 from .ingest import audit
-from .notification_content import alerts_text, digest_text, enabled, event_for_key, preferences
+from .notification_content import (alerts_text, bounded_text, digest_text, display_amount,
+                                   enabled, event_for_key, excess_lines, preferences, telegram_recipients)
 from .store import get, put, records
 
 OPERATORS = {"gt": operator.gt, "gte": operator.ge, "lt": operator.lt,
@@ -52,11 +54,11 @@ def evaluate_conditions(conditions, facts, end):
     return checked
 
 
-async def notification_chat(db, cabinet):
+async def notification_chats(db, cabinet):
     destination = await get(db, cabinet, "settings", "telegram")
     if destination and (destination.payload.get("encrypted_token") or os.getenv("MARKETOPS_TELEGRAM_TOKEN")):
-        return destination.payload.get("chat_id")
-    return None
+        return telegram_recipients(destination)
+    return []
 
 
 async def enqueue(db, cabinet, key, message, *, settings=None):
@@ -68,30 +70,31 @@ async def enqueue(db, cabinet, key, message, *, settings=None):
     existing = await get(db, cabinet, "notification", key)
     if existing and (event not in {"digest", "digest_alerts"} or existing.payload["status"] != "unconfigured"):
         return
-    chat_id = await notification_chat(db, cabinet)
-    if existing and not chat_id:
+    chat_ids = await notification_chats(db, cabinet)
+    if existing and not chat_ids:
         return
     previous = existing.payload if existing else {}
     await put(db, cabinet, "notification", key, {
-        "text": message, "status": "queued" if chat_id else "unconfigured",
-        "chat_id": chat_id,
+        "text": message, "status": "queued" if chat_ids else "unconfigured",
+        "chat_id": chat_ids[0] if chat_ids else None,
+        "deliveries": dict.fromkeys(chat_ids, "queued"),
         "created_at": previous.get("created_at", timestamp()), "updated_at": timestamp(), "attempts": 0, "event": event,
     })
 
 
-async def episode(db, cabinet, key, state, label, *, settings, announce=True):
+async def episode(db, cabinet, key, state, label, *, settings, batch=None):
     row = await get(db, cabinet, "episode", key)
     previous = row.payload if row else {"active": False, "sequence": 0}
     active = state is not None
     sequence = previous["sequence"] + int(active and not previous["active"])
     state_changed = previous["state"] != state if "state" in previous else previous["active"] != active
     change = previous.get("change", previous["sequence"]) + int(state_changed)
-    if state_changed and announce:
-        if active:
-            message = f"{state}\n{label}"
+    if state_changed:
+        if batch is not None:
+            batch[active].append(label)
         else:
-            message = f"Алерт закрыт · {previous.get('state') or 'Условие больше не выполняется'}\n{label}"
-        await enqueue(db, cabinet, f"{key}:change:{change}", f"{cabinet.name} · {message}", settings=settings)
+            title = state if active else f"Алерт закрыт · {previous.get('state') or 'Условие больше не выполняется'}"
+            await enqueue(db, cabinet, f"{key}:change:{change}", f"{cabinet.name} · {title}\n{label}", settings=settings)
     if row or active:
         values = {"active": active, "sequence": sequence, "state": state, "change": change, "label": label}
         if values != previous:
@@ -173,6 +176,8 @@ async def automation(db, cabinet):
                           settings=settings)
     excess_initialized = await get(db, cabinet, "settings", "excess_alerts_initialized")
     checked_excess = False
+    excess_now = []
+    excess_changes = {True: [], False: []}
     for item in await inventory(db, cabinet):
         sku = item["sku"]
         label = f"{item['name']} ({sku})"
@@ -187,11 +192,11 @@ async def automation(db, cabinet):
             coverage = item["coverage_days"]
             excess_label = label
             if excess_state:
-                excess_label += f" · {coverage} дн. запаса" if coverage is not None else " · есть остаток, продаж нет"
+                excess_label += f" — {display_amount(coverage)} дн." if coverage is not None else " — нет продаж"
             await episode(db, cabinet, f"excess:{sku}", excess_state, excess_label,
-                          settings=settings, announce=bool(excess_initialized))
+                          settings=settings, batch=excess_changes)
             if excess_state:
-                active_alerts.append(f"{excess_state} · {excess_label}")
+                excess_now.append(excess_label)
         policy = item["policy"]
         if item["status"] != "critical" or policy.get("price_raise_pct") is None or item["price"] is None:
             continue
@@ -212,10 +217,13 @@ async def automation(db, cabinet):
                                         + ("" if cabinet.demo else " · Dry Run"), settings=settings)
     if excess_initialized is None and checked_excess:
         await put(db, cabinet, "settings", "excess_alerts_initialized", {"at": timestamp()})
+    if excess_initialized and any(excess_changes.values()):
+        lines = excess_lines(excess_changes[True], excess_changes[False])
+        await enqueue(db, cabinet, f"excess:batch:{uuid4()}", bounded_text(cabinet.name, lines), settings=settings)
     if settings.digest_enabled and now.strftime("%H:%M") >= cabinet.digest_time:
         key = f"digest:{latest_day}"
         queued = await get(db, cabinet, "notification", key)
-        if queued is None or (queued.payload["status"] == "unconfigured" and await notification_chat(db, cabinet)):
+        if queued is None or (queued.payload["status"] == "unconfigured" and await notification_chats(db, cabinet)):
             report = await pulse(db, cabinet, latest_day)
             if report["status"] != "pending":
                 await enqueue(db, cabinet, key, digest_text(cabinet.name, report, settings), settings=settings)
@@ -230,5 +238,5 @@ async def automation(db, cabinet):
                     created_at = datetime.fromisoformat(row.payload["created_at"])
                     if created_at >= since:
                         active_alerts.append(row.payload["text"].removeprefix(f"{cabinet.name} · "))
-            await enqueue(db, cabinet, followup, alerts_text(cabinet.name, now.date(), active_alerts), settings=settings)
+            await enqueue(db, cabinet, followup, alerts_text(cabinet.name, now.date(), active_alerts, excess_now), settings=settings)
     return {"bid_actions": bid_actions}

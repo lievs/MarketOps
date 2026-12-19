@@ -208,10 +208,24 @@ class FinancePayout(Input):
     amount: Nonnegative
 
 
+TelegramChatId = Annotated[str, Field(pattern=r"^-?\d{1,22}$")]
+
+
 class TelegramInput(Input):
-    chat_id: Annotated[str, Field(pattern=r"^-?\d{1,22}$")]
+    chat_id: TelegramChatId | None = None
+    chat_ids: list[TelegramChatId] | None = Field(None, min_length=1, max_length=20)
     bot_token: Annotated[str, Field(pattern=r"^\d{5,16}:[A-Za-z0-9_-]{25,100}$")] | None = None
     digest_time: Annotated[str, Field(pattern=r"^(?:[01]\d|2[0-3]):[0-5]\d$")] | None = None
+
+    @model_validator(mode="after")
+    def check_recipients(self):
+        if self.chat_ids is not None and self.chat_id is not None:
+            raise ValueError("Укажите список чатов или один чат.")
+        if self.chat_ids is None and self.chat_id is None:
+            raise ValueError("Укажите хотя бы один ID чата.")
+        if self.chat_ids is not None:
+            self.chat_ids = list(dict.fromkeys(self.chat_ids))
+        return self
 
 
 class TelegramDiscovery(Input):
