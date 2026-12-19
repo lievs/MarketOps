@@ -811,12 +811,13 @@ async def browser_price_sample(body: BrowserPriceSample, context=Depends(scoped)
     if not rows:
         raise HTTPException(404, "Сначала добавьте эту карточку WB в конкуренты выбранного кабинета.")
     for row in rows:
-        await save_price_sample(context, row, "discounted", body.final_price, "wb_browser")
-        if body.wallet_price is not None:
-            await save_price_sample(context, row, "wallet", body.wallet_price, "wb_browser")
-        elif "wallet" in row.payload["browser_prices"]:
-            remaining = {key: value for key, value in row.payload["browser_prices"].items() if key != "wallet"}
-            row.payload = row.payload | {"browser_prices": remaining}
+        changes = []
+        for kind, price in (("discounted", body.final_price), ("wallet", body.wallet_price), ("regular", body.regular_price)):
+            if price is not None:
+                await save_price_sample(context, row, kind, price, "wb_browser", changes=changes)
+        if changes:
+            await enqueue(*context, f"competitor:{uuid4()}", f"{context[1].name} · Цена конкурента\n"
+                          f"Артикул {row.payload['sku']}\n" + "\n".join(changes) + f"\n{row.payload['url']}")
     return {"updated": len(rows), "sku": body.sku, "observed_at": timestamp()}
 
 
@@ -854,7 +855,7 @@ async def record_price(link_id: str, body: PriceSample, context=Depends(scoped))
     return await save_price_sample(context, row, body.price_kind, body.price, "manual")
 
 
-async def save_price_sample(context, row, kind, price, source):
+async def save_price_sample(context, row, kind, price, source, *, changes=None):
     bucket = "browser_prices" if source == "wb_browser" else "prices"
     prices = dict(row.payload.get(bucket, {}))
     previous = prices.get(kind)
@@ -865,14 +866,19 @@ async def save_price_sample(context, row, kind, price, source):
         return sample
     identifier = str(uuid4())
     await put(*context, "price_sample", identifier, sample, subject=row.key)
-    if previous and kind != "wallet":
+    if previous and (source != "wb_browser" or kind != "regular"):
         difference = abs(price - Decimal(previous["price"]))
         percent = analytics.divide(difference, Decimal(previous["price"]), 100)
         delta_rub = row.payload["change_rub"]
         if difference and ((delta_rub is not None and difference >= Decimal(delta_rub)) or
                            (percent is not None and percent >= Decimal(row.payload["change_pct"]))):
-            await enqueue(*context, f"competitor:{identifier}", f"{context[1].name} · Цена конкурента\n"
-                          f"Артикул {row.payload['sku']} · {previous['price']} → {price} ₽\n{row.payload['url']}")
+            delta = f"{previous['price']} → {price} ₽"
+            if changes is not None:
+                label = "С WB Кошельком" if kind == "wallet" else "Без кошелька"
+                changes.append(f"{label}: {delta}")
+            else:
+                await enqueue(*context, f"competitor:{identifier}", f"{context[1].name} · Цена конкурента\n"
+                              f"Артикул {row.payload['sku']} · {delta}\n{row.payload['url']}")
     return sample
 
 

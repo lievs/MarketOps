@@ -196,10 +196,20 @@ class PriceSample(Input):
     price_kind: Literal["regular", "discounted"] = "regular"
 
 
+VisiblePrice = Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
+
+
 class BrowserPriceSample(Input):
     sku: Annotated[str, Field(pattern=r"^[1-9]\d{0,24}$")]
-    final_price: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)]
-    wallet_price: Annotated[Decimal, Field(gt=0, max_digits=14, decimal_places=2)] | None = None
+    final_price: VisiblePrice | None = None
+    wallet_price: VisiblePrice | None = None
+    regular_price: VisiblePrice | None = None
+
+    @model_validator(mode="after")
+    def require_current_price(self):
+        if self.final_price is None and self.wallet_price is None:
+            raise ValueError("На карточке не найдена текущая цена")
+        return self
 
 
 class FinanceOpening(Input):

@@ -569,7 +569,25 @@ class MarketOpsTest(unittest.TestCase):
         self.request("POST", "/competitors/browser-samples", sample, expected=201)
         self.assertEqual(len(self.request("GET", f"/competitors/{link['id']}/samples")["items"]), 2)
         self.request("POST", "/competitors/browser-samples", {"sku": sample["sku"], "final_price": "1900"}, expected=201)
-        self.assertNotIn("wallet", self.request("GET", "/competitors")["items"][0]["browser_prices"])
+        self.assertEqual(self.request("GET", "/competitors")["items"][0]["browser_prices"]["wallet"]["price"], "1799")
+        wallet_sample = {"sku": sample["sku"], "wallet_price": "2278", "regular_price": "5200"}
+        self.request("POST", "/competitors/browser-samples", {"sku": sample["sku"], "regular_price": "5200"}, expected=422)
+        self.request("POST", "/competitors/browser-samples", wallet_sample, expected=201)
+        self.request("POST", "/competitors/browser-samples", wallet_sample, expected=201)
+        prices = self.request("GET", "/competitors")["items"][0]["browser_prices"]
+        self.assertEqual({kind: item["price"] for kind, item in prices.items()}, {
+            "discounted": "1900", "wallet": "2278", "regular": "5200",
+        })
+        notices = [notice["text"] for notice in self.request("GET", "/notifications")["items"]
+                   if notice["event"] == "competitor_price"]
+        self.assertEqual(len(notices), 1)
+        self.assertIn("С WB Кошельком: 1799 → 2278 ₽", notices[0])
+        self.request("POST", "/competitors/browser-samples", sample | {"final_price": "2100", "wallet_price": "2500"}, expected=201)
+        notices = [notice["text"] for notice in self.request("GET", "/notifications")["items"]
+                   if notice["event"] == "competitor_price"]
+        self.assertEqual(len(notices), 2)
+        self.assertTrue(any("Без кошелька: 1900 → 2100 ₽" in text and "С WB Кошельком: 2278 → 2500 ₽" in text
+                            for text in notices))
         self.request("DELETE", f"/competitors/{link['id']}", expected=204)
         self.assertEqual(self.request("GET", "/competitors/browser-targets")["items"], [])
         self.request("POST", "/competitors/browser-samples", sample, expected=404)

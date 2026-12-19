@@ -102,13 +102,9 @@ async function appTab(binding) {
 }
 
 async function upload(sample, automatic) {
-  const { binding, lastCapture } = await chrome.storage.local.get(['binding', 'lastCapture'])
+  const { binding } = await chrome.storage.local.get('binding')
   if (!binding) return { error: 'Сначала подключите вкладку MarketOps.', retry: true }
   const sku = sample.sku
-  const signature = JSON.stringify(sample)
-  if (automatic && lastCapture?.signature === signature && Date.now() - lastCapture.time < 15 * 60 * 1000) {
-    return { ok: true, skip: true }
-  }
   const refreshTargets = !automatic || Date.now() - binding.refreshedAt > 60 * 1000
   if (!refreshTargets && !binding.targets.includes(sku)) return { skip: true }
   const tab = await appTab(binding)
@@ -130,7 +126,7 @@ async function upload(sample, automatic) {
   }
   const result = await runRequest(tab.id, binding.origin, binding.cabinetId, sample)
   if (result.ok) {
-    const summary = { sample, signature, time: Date.now(), updated: result.data.updated }
+    const summary = { sample, time: Date.now(), updated: result.data.updated }
     await chrome.storage.local.set({ lastCapture: summary })
     return { ok: true, summary }
   }
@@ -184,6 +180,18 @@ async function readScheduledCard(sku) {
     scheduledTabs.delete(tab.id)
     await closeBackgroundTab(tab.id)
   }
+}
+
+async function checkNewCard(tabId, binding, sku) {
+  if (typeof sku !== 'string' || !/^[1-9]\d{0,24}$/.test(sku)) return { error: 'Укажите артикул Wildberries.' }
+  const targets = await runRequest(tabId, binding.origin, binding.cabinetId)
+  if (!targets.ok) return targets
+  if (!targets.data.items.includes(sku)) return { error: 'Карточка не найдена в списке конкурентов этого кабинета.' }
+  const { sample, reason } = await readScheduledCard(sku)
+  if (!sample) return { ok: true, summary: { attempted: 1, saved: 0, unavailable: 1, reasons: { [reason]: 1 } } }
+  const result = await runRequest(tabId, binding.origin, binding.cabinetId, sample)
+  if (!result.ok) return result
+  return { ok: true, summary: { attempted: 1, saved: 1, unavailable: 0 } }
 }
 
 async function runSchedule(fromAlarm = false) {
@@ -304,6 +312,7 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
       if (!binding || new URL(sender.url).origin !== binding.origin || message.cabinetId !== binding.cabinetId) {
         return { error: 'Подключите в расширении вкладку этого кабинета MarketOps.' }
       }
+      if (message.sku != null) return checkNewCard(sender.tab.id, binding, message.sku)
       return runSchedule()
     }
     if (scheduledNow) return runSchedule()

@@ -79,7 +79,8 @@ elements.pair.addEventListener('click', async () => {
 
 elements.read.addEventListener('click', () => void processRequest('capture-now', result => {
   const { final_price, wallet_price } = result.summary.sample
-  return `Сохранено: ${final_price} ₽${wallet_price ? ` · с кошельком ${wallet_price} ₽` : ''}.`
+  const prices = [final_price && `${final_price} ₽ без кошелька`, wallet_price && `${wallet_price} ₽ с кошельком`]
+  return `Сохранено: ${prices.filter(Boolean).join(' · ')}.`
 }))
 elements.unlink.addEventListener('click', () => void processRequest('unlink', () => 'Кабинет отключён.'))
 elements.check.addEventListener('click', () => void processRequest('scheduled-now', result =>

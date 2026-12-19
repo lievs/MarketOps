@@ -27,7 +27,10 @@
     inFlight = true
     try {
       const result = await chrome.runtime.sendMessage({ action: 'capture-auto', sample })
-      if (result?.ok || result?.skip) lastSignature = signature
+      if (result?.ok || result?.skip) {
+        lastSignature = signature
+        schedule()
+      }
       else if (result?.retry) {
         retryAfter = Date.now() + 15000
         if (timer) clearTimeout(timer)

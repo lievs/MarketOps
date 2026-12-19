@@ -58,7 +58,7 @@ type AdvertisingReport = List<Point> & {
   campaigns: Record<string, Record<string, string | null>>
 }
 type Page = 'overview' | 'pulse' | 'campaigns' | 'inventory' | 'competitors' | 'abc' | 'pnl' | 'finance' | 'supply' | 'audit' | 'notifications' | 'settings'
-type Modal = 'cabinet' | 'rule' | 'competitor' | null
+type Modal = 'cabinet' | 'rule' | null
 type FetchState<T> = { value: T | null; error: string; loading: boolean }
 
 const navigation = [
@@ -580,7 +580,7 @@ function Inventory({ root, revision, refresh, fixedWindow }: { root: string; rev
   </Panel>
 }
 
-function CompetitorForm({ root, revision, onSaved }: { root: string; revision: number; onSaved: () => void }) {
+function CompetitorForm({ root, revision, onSaved }: { root: string; revision: number; onSaved: (item: Competitor) => void }) {
   const products = useQuery<List<Item>>(root + '/inventory', revision)
   const { busy, error, run } = useAction()
   return <form className="form" onSubmit={event => {
@@ -590,11 +590,11 @@ function CompetitorForm({ root, revision, onSaved }: { root: string; revision: n
       const reference = String(form.get('reference')).trim()
       const sku = /^\d+$/.test(reference) ? reference : reference.split(/[?#]/)[0].match(/(?:\/catalog\/(\d+)\/detail\.aspx|\/product\/(?:.*-)?(\d+)\/?)$/)?.slice(1).find(Boolean)
       if (!sku) throw new Error('Укажите артикул или ссылку на карточку')
-      await api(root + '/inventory/' + encodeURIComponent(String(form.get('sku'))) + '/competitors', 'POST', {
+      const item = await api<Competitor>(root + '/inventory/' + encodeURIComponent(String(form.get('sku'))) + '/competitors', 'POST', {
         marketplace: form.get('marketplace'), external_sku: sku, change_pct: form.get('threshold'),
         change_rub: form.get('threshold_rub') || null,
       })
-      onSaved()
+      onSaved(item)
     })
   }}>
     <Field label="Ваш товар"><select className="field" name="sku" required defaultValue="">
@@ -612,7 +612,7 @@ function CompetitorForm({ root, revision, onSaved }: { root: string; revision: n
 
 type BrowserPriceCheck = { attempted: number; saved: number; unavailable: number; reasons?: Record<string, number> }
 
-function checkCompetitorsInBrowser(cabinetId: string): Promise<BrowserPriceCheck> {
+function checkCompetitorsInBrowser(cabinetId: string, sku?: string): Promise<BrowserPriceCheck> {
   const requestId = window.crypto.randomUUID()
   return new Promise((resolve, reject) => {
     function finish() {
@@ -621,7 +621,7 @@ function checkCompetitorsInBrowser(cabinetId: string): Promise<BrowserPriceCheck
     }
     let timeout = window.setTimeout(() => {
       finish()
-      reject(new Error('Откройте расширение MarketOps 1.0.2 и подключите эту вкладку.'))
+      reject(new Error('Обновите расширение MarketOps и подключите эту вкладку.'))
     }, 2000)
     function receive(event: MessageEvent) {
       const message = event.data
@@ -640,11 +640,11 @@ function checkCompetitorsInBrowser(cabinetId: string): Promise<BrowserPriceCheck
       else reject(new Error(message.result?.error ?? 'Расширение не вернуло результат проверки.'))
     }
     window.addEventListener('message', receive)
-    window.postMessage({ type: 'marketops:check-prices', requestId, cabinetId }, location.origin)
+    window.postMessage({ type: sku ? 'marketops:check-card-price' : 'marketops:check-prices', requestId, cabinetId, sku }, location.origin)
   })
 }
 
-function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: string; cabinetId: string; revision: number; onCreate: () => void; refresh: () => void }) {
+function Competitors({ root, cabinetId, revision, refresh }: { root: string; cabinetId: string; revision: number; refresh: () => void }) {
   const readOnly = useContext(CabinetReadOnly)
   const [captured, setCaptured] = useState(0)
   const query = useQuery<List<Competitor>>(root + '/competitors', revision + captured)
@@ -655,6 +655,7 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
   }, [])
   const [selected, setSelected] = useState<Competitor | null>(null)
   const [removing, setRemoving] = useState<Competitor | null>(null)
+  const [creating, setCreating] = useState(false)
   const { busy, error, run } = useAction()
   const [feedback, setFeedback] = useState('')
   const priceErrors: Record<string, string> = {
@@ -663,6 +664,29 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
     storefront_product_unavailable: 'Карточка недоступна в выбранном регионе',
     storefront_price_unavailable: 'На витрине нет цены',
     storefront_unavailable: 'Витрина WB временно недоступна',
+  }
+  function competitorAdded(item: Competitor) {
+    setCreating(false)
+    refresh()
+    if (item.marketplace !== 'wildberries') {
+      setFeedback('Конкурент добавлен.')
+      return
+    }
+    setFeedback(`Конкурент ${item.external_sku} добавлен. Проверяем цену в Chrome…`)
+    void run(async () => {
+      try {
+        const result = await checkCompetitorsInBrowser(cabinetId, item.external_sku)
+        if (result.saved) {
+          setFeedback(`Цена карточки ${item.external_sku} сохранена.`)
+          refresh()
+        } else {
+          setFeedback(result.reasons?.blocked ? 'Конкурент добавлен. WB ограничил доступ к карточке.'
+            : 'Конкурент добавлен. Chrome не увидел цену. Откройте карточку WB и выберите размер, если требуется.')
+        }
+      } catch (error) {
+        setFeedback(`Конкурент добавлен. ${error instanceof Error ? error.message : 'Проверьте подключение расширения Chrome.'}`)
+      }
+    })
   }
   return <Panel title="Цены конкурентов" action={!readOnly && <div className="toolbar">
     <a className="button" href="/downloads/chrome" target="_blank" rel="noopener">Скачать расширение Chrome</a>
@@ -678,7 +702,7 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
       }
       refresh()
     })}><RefreshCw size={15} /> Проверить цены</button>
-    <button className="button primary" onClick={onCreate}><CirclePlus size={16} /> Конкурент</button>
+    <button className="button primary" disabled={busy} onClick={() => setCreating(true)}><CirclePlus size={16} /> Конкурент</button>
   </div>}>
     {!readOnly && <div hidden data-marketops-cabinet={cabinetId} data-marketops-browser-prices="" />}
     {!readOnly && <details className="finance-note">
@@ -693,19 +717,24 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
     {error && !selected && !removing && <div className="error" role="alert">{error}</div>}
     <Data query={query}>{data => data.items.length ? <Table dense headers={['Карточка', 'Ваш артикул', 'Цена до скидки', 'Цена без кошелька', 'С WB Кошельком', 'Источник и статус', 'Действие']}>
       {data.items.map(item => {
-        const fromBrowser = item.browser_prices?.discounted
-        const entered = item.prices.discounted
-        const useManual = entered?.source === 'manual' && (!fromBrowser || entered.observed_at > fromBrowser.observed_at)
-        const currentPrice = useManual ? entered : fromBrowser ?? entered
-        const capturedHere = currentPrice?.source === 'wb_browser'
-        const status = capturedHere ? 'Chrome'
-          : useManual || item.marketplace !== 'wildberries' ? 'Внесено вручную'
+        const priceFor = (kind: string) => {
+          const browserPrice = item.browser_prices?.[kind]
+          const other = item.prices[kind]
+          return other?.source === 'manual' && (!browserPrice || other.observed_at > browserPrice.observed_at)
+            ? other : browserPrice ?? other
+        }
+        const currentPrice = priceFor('discounted')
+        const walletPrice = item.browser_prices?.wallet
+        const latest = walletPrice && (!currentPrice || walletPrice.observed_at > currentPrice.observed_at)
+          ? walletPrice : currentPrice
+        const status = latest?.source === 'wb_browser' ? 'Chrome'
+          : latest?.source === 'manual' || item.marketplace !== 'wildberries' ? 'Внесено вручную'
           : item.price_check?.error ? priceErrors[item.price_check.error] ?? item.price_check.error
           : item.price_check ? 'Витрина WB · Москва' : 'Ожидает проверки'
-        const observed = currentPrice?.observed_at ?? item.price_check?.at
+        const observed = latest?.observed_at ?? item.price_check?.at
         return <tr key={item.id}><td><a href={item.url} target="_blank" rel="noreferrer">{item.external_sku}<ArrowUpRight size={13} /></a><small>{item.marketplace}</small></td>
-          <td>{item.sku}</td><td>{preciseMoney(item.prices.regular?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
-          <td>{preciseMoney(item.browser_prices?.wallet?.price)}</td>
+          <td>{item.sku}</td><td>{preciseMoney(priceFor('regular')?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
+          <td>{preciseMoney(walletPrice?.price)}</td>
           <td>{status}{observed && <small>{timeFormat.format(new Date(observed))}</small>}</td>
           <td>{!readOnly && <div className="toolbar">
             <button className="text-button" onClick={() => setSelected(item)}>Внести цену</button>
@@ -714,6 +743,9 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
         </tr>
       })}
     </Table> : <Empty>Привяжите карточку конкурента к своему товару</Empty>}</Data>
+    {creating && <Dialog title="Добавить конкурента" onClose={() => setCreating(false)}>
+      <CompetitorForm root={root} revision={revision} onSaved={competitorAdded} />
+    </Dialog>}
     {removing && <Dialog title="Удалить конкурента" onClose={() => setRemoving(null)}>
       <div className="form">
         <p>Карточка {removing.external_sku} и её история цен будут удалены из кабинета.</p>
@@ -1894,7 +1926,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             statistics={adStatistics} onCreate={() => setModal('rule')} />}
           {page === 'inventory' && <Inventory root={root} revision={revision} refresh={refresh} fixedWindow={!cabinet.demo && cabinet.marketplace === 'wildberries'} />}
           {page === 'supply' && <SheetSummary root={root} revision={revision} refresh={refresh} />}
-          {page === 'competitors' && <Competitors root={root} cabinetId={cabinet.id} revision={revision} refresh={refresh} onCreate={() => setModal('competitor')} />}
+          {page === 'competitors' && <Competitors root={root} cabinetId={cabinet.id} revision={revision} refresh={refresh} />}
           {page === 'abc' && <Abc root={root} revision={revision} />}
           {page === 'pnl' && <Pnl root={root} timezone={cabinet.timezone} revision={revision} />}
           {page === 'finance' && <FinanceOperations root={root} cabinet={cabinet} revision={revision} refresh={refresh} />}
@@ -1906,7 +1938,6 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
     </div>
     {modal === 'cabinet' && <Dialog title="Подключить кабинет" onClose={() => setModal(null)}><CabinetForm onCreated={item => { choose(item.id); setModal(null); refresh() }} /></Dialog>}
     {modal === 'rule' && <Dialog title="Новое правило" onClose={() => setModal(null)}><RuleForm root={root} campaigns={campaigns.value?.items ?? []} onSaved={() => { setModal(null); refresh() }} /></Dialog>}
-    {modal === 'competitor' && <Dialog title="Добавить конкурента" onClose={() => setModal(null)}><CompetitorForm root={root} revision={revision} onSaved={() => { setModal(null); refresh() }} /></Dialog>}
   </div>
 }
 
