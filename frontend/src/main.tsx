@@ -1239,12 +1239,13 @@ function SheetRequestRow({ query, columns }: { query: { error: string; loading: 
   return null
 }
 
-function SheetArticle({ group, path, schema, revision }: { group: SheetGroup; path: string; schema: SheetSchema; revision: number }) {
-  const [open, setOpen] = useState(false)
+function SheetArticle({ group, path, schema, revision, open, toggle }: {
+  group: SheetGroup; path: string; schema: SheetSchema; revision: number; open: boolean; toggle: () => void
+}) {
   const [page, setPage] = useState(1)
   const query = useQuery<SheetPage<SheetRow>>(open ? path + '&' + new URLSearchParams({ article: group.label, page: String(page) }) : null, revision)
   return <>
-    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} />
+    <SheetGroupRow group={group} schema={schema} open={open} toggle={toggle} />
     {open && <SheetRequestRow query={query} columns={schema.columns.length} />}
     {open && query.value && <>
       {query.value.items.map((row, index) => <tr key={index} className={row.risk ? 'sheet-data-risk-' + row.risk : undefined}>
@@ -1281,6 +1282,8 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
   const [columnFilters, setColumnFilters] = useState<Record<number, string>>({})
   const [page, setPage] = useState(1)
   const [poll, setPoll] = useState(0)
+  const [expandAll, setExpandAll] = useState(false)
+  const [groupOverrides, setGroupOverrides] = useState<Set<string>>(() => new Set())
   const lastScrollLeft = useRef(0)
   const restoreTableScroll = useCallback((element: HTMLDivElement | null) => {
     if (element) element.scrollLeft = lastScrollLeft.current
@@ -1295,6 +1298,18 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
   const { busy, error, run } = useAction()
   const data = report.value
   const widths = data ? sheetColumnWidths(data) : []
+  const groups = data?.articles ?? []
+  const isGroupOpen = (group: SheetGroup) => groupOverrides.has(group.label) ? !expandAll : expandAll
+  const allOpen = groups.length > 0 && groups.every(isGroupOpen)
+  const partlyOpen = !allOpen && groups.some(isGroupOpen)
+  function toggleGroup(label: string) {
+    setGroupOverrides(previous => {
+      const next = new Set(previous)
+      if (next.has(label)) next.delete(label)
+      else next.add(label)
+      return next
+    })
+  }
   function applyColumnFilters(values: Record<number, string>) {
     setColumnFilters(values)
     setPage(1)
@@ -1358,6 +1373,12 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
         </>}
       </form>
       <div className="finance-note sheet-caption">
+        <label className="check">
+          <input type="checkbox" checked={allOpen} disabled={!value.articles.length}
+            ref={input => { if (input) input.indeterminate = partlyOpen }}
+            onChange={event => { setExpandAll(event.target.checked); setGroupOverrides(new Set()) }} />
+          {allOpen ? 'Свернуть все' : 'Развернуть все'}
+        </label>
         <span>{intFormat.format(value.total)} позиций{value.horizon && ` · ${value.horizon}`}</span>
         <span className="sheet-risk sheet-risk-shortage">Нехватка</span>
         <span className="sheet-risk sheet-risk-excess">Излишек</span>
@@ -1379,7 +1400,8 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
           </thead>
           <tbody>
             {value.articles.length ? value.articles.map(group => <SheetArticle key={group.label + '?' + filters}
-              group={group} path={articlePath} schema={value} revision={rowsRevision} />)
+              group={group} path={articlePath} schema={value} revision={rowsRevision}
+              open={isGroupOpen(group)} toggle={() => toggleGroup(group.label)} />)
               : <tr><td colSpan={value.columns.length}>По выбранным условиям позиций нет</td></tr>}
             <SheetPagination page={page} total={value.total_articles} size={value.article_page_size} change={setPage} columns={value.columns.length} />
           </tbody>

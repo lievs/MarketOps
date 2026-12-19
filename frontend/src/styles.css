@@ -276,6 +276,7 @@ pre { padding: 10px; border-radius: 8px; background: #f4f1fc; overflow: auto; fo
 .sheet-data-risk-excess > td { background: #fff8e9; }
 .sheet-cell { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: middle; }
 .sheet-caption { display: flex; flex-wrap: wrap; align-items: center; }
+.sheet-caption .check { margin-inline-end: 14px; }
 .sheet-pagination { justify-content: flex-start; }
 .sheet-source { margin-block-start: 10px; align-items: end; }
 .sheet-source > label { flex: 1 1 320px; }
