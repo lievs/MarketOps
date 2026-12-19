@@ -40,7 +40,7 @@ async function render() {
   elements.scheduled.disabled = busy || !connected
   elements.check.disabled = busy || !connected || Boolean(scheduleResult?.running && Date.now() - scheduleResult.startedAt < 300000)
   elements.scheduleResult.textContent = scheduleResult
-    ? `${scheduleResult.running && Date.now() - scheduleResult.startedAt < 300000 ? 'Идёт проверка. ' : ''}Проверено: ${scheduleResult.attempted}. Сохранено: ${scheduleResult.saved}. Без цены: ${scheduleResult.unavailable}.${scheduleResult.error ? ' ' + scheduleResult.error : ''}`
+    ? `${scheduleResult.running && Date.now() - scheduleResult.startedAt < 300000 ? 'Идёт проверка. ' : ''}Проверено: ${scheduleResult.attempted}. Сохранено: ${scheduleResult.saved}. Без цены: ${scheduleResult.unavailable}.${scheduleResult.reasons?.blocked ? ' WB ограничил доступ: ' + scheduleResult.reasons.blocked + '.' : ''}${scheduleResult.reasons?.not_loaded ? ' Не загрузились: ' + scheduleResult.reasons.not_loaded + '.' : ''}${scheduleResult.error ? ' ' + scheduleResult.error : ''}`
     : 'До 12 карточек за проверку. Нужен запущенный Chrome.'
   elements.unlink.hidden = !connected
   elements.unlink.disabled = busy

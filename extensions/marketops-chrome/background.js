@@ -1,4 +1,5 @@
 const ALARM = 'marketops-wb-prices'
+const SITE_BRIDGE = 'marketops-site-price-check'
 const BATCH_LIMIT = 12
 const scheduledTabs = new Set()
 const delay = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds))
@@ -78,10 +79,19 @@ async function pair(tabId) {
   }
   const result = await runRequest(tabId, origin, null)
   if (!result.ok) return result
+  await registerSiteBridge(pattern)
+  await chrome.scripting.executeScript({ target: { tabId, frameIds: [0] }, files: ['marketops.js'] })
   const binding = { origin, cabinetId: result.cabinetId, name: result.data.cabinet_name,
     targets: result.data.items, refreshedAt: Date.now() }
   await chrome.storage.local.set({ binding, lastCapture: null, scheduledOffset: 0, scheduleResult: null })
   return { ok: true, name: binding.name, targets: binding.targets.length }
+}
+
+async function registerSiteBridge(pattern) {
+  const script = { id: SITE_BRIDGE, matches: [pattern], js: ['marketops.js'] }
+  const existing = await chrome.scripting.getRegisteredContentScripts({ ids: [SITE_BRIDGE] })
+  if (existing.length) await chrome.scripting.updateContentScripts([script])
+  else await chrome.scripting.registerContentScripts([script])
 }
 
 async function appTab(binding) {
@@ -160,12 +170,16 @@ async function readScheduledCard(sku) {
   const tab = await chrome.tabs.create({ url: `https://www.wildberries.ru/catalog/${sku}/detail.aspx`, active: false })
   scheduledTabs.add(tab.id)
   try {
-    for (let attempt = 0; attempt < 20; attempt++) {
-      const sample = await chrome.tabs.sendMessage(tab.id, { action: 'read-scheduled' }).catch(() => null)
-      if (sample?.sku === sku) return sample
-      await delay(650)
+    let reason = 'not_loaded'
+    for (let attempt = 0; attempt < 25; attempt++) {
+      const response = await chrome.tabs.sendMessage(tab.id, { action: 'read-scheduled' }).catch(() => null)
+      const sample = response?.sample ?? response
+      if (sample?.sku === sku) return { sample }
+      if (response?.reason === 'blocked') return { reason: 'blocked' }
+      reason = response?.reason ?? reason
+      await delay(900)
     }
-    return null
+    return { reason }
   } finally {
     scheduledTabs.delete(tab.id)
     await closeBackgroundTab(tab.id)
@@ -175,7 +189,7 @@ async function readScheduledCard(sku) {
 async function runSchedule(fromAlarm = false) {
   const { binding, scheduledOffset = 0 } = await chrome.storage.local.get(['binding', 'scheduledOffset'])
   if (!binding) return { error: 'Сначала подключите вкладку MarketOps.' }
-  const summary = { attempted: 0, saved: 0, unavailable: 0, startedAt: Date.now(), running: true, error: null }
+  const summary = { attempted: 0, saved: 0, unavailable: 0, reasons: {}, startedAt: Date.now(), running: true, error: null }
   await chrome.storage.local.set({ scheduleResult: summary })
   let temporary = null
   try {
@@ -199,7 +213,7 @@ async function runSchedule(fromAlarm = false) {
     const batch = targets.slice(start).concat(targets.slice(0, start)).slice(0, BATCH_LIMIT)
     for (const sku of batch) {
       if (fromAlarm && !(await chrome.storage.local.get('scheduled')).scheduled) break
-      const sample = await readScheduledCard(sku)
+      const { sample, reason } = await readScheduledCard(sku)
       if (sample) {
         const result = await runRequest(tab.id, binding.origin, binding.cabinetId, sample)
         if (!result.ok && !result.skip) throw new Error(result.error ?? 'Не удалось сохранить цену в MarketOps.')
@@ -207,6 +221,7 @@ async function runSchedule(fromAlarm = false) {
         else summary.unavailable++
       } else {
         summary.unavailable++
+        summary.reasons[reason] = (summary.reasons[reason] ?? 0) + 1
       }
       summary.attempted++
       await chrome.storage.local.set({ scheduleResult: { ...summary }, scheduledOffset: (start + summary.attempted) % targets.length })
@@ -247,6 +262,12 @@ chrome.runtime.onStartup.addListener(() => {
     if (scheduled) return chrome.alarms.create(ALARM, { delayInMinutes: 1, periodInMinutes: 60 })
   })
 })
+chrome.runtime.onInstalled.addListener(() => {
+  void chrome.storage.local.get('binding').then(async ({ binding }) => {
+    const pattern = binding && marketOpsPattern(binding.origin)
+    if (pattern && await chrome.permissions.contains({ origins: [pattern] })) await registerSiteBridge(pattern)
+  }).catch(() => {})
+})
 
 chrome.runtime.onMessage.addListener((message, sender, answer) => {
   if (sender.id !== chrome.runtime.id) return false
@@ -257,7 +278,8 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
   const unlink = message?.action === 'unlink'
   const schedule = message?.action === 'configure-schedule'
   const scheduledNow = message?.action === 'scheduled-now'
-  if (!(automatic || (popup && (capture || pairing || unlink || schedule || scheduledNow)))) return false
+  const siteCheck = message?.action === 'site-check' && sender.tab?.id != null && sender.frameId === 0
+  if (!(automatic || siteCheck || (popup && (capture || pairing || unlink || schedule || scheduledNow)))) return false
   if (automatic && (sender.frameId !== 0 || wbSku(sender.url) !== message.sample?.sku || !message.sample?.sku)) return false
   if (automatic && scheduledTabs.has(sender.tab?.id)) {
     answer({ skip: true })
@@ -274,7 +296,15 @@ chrome.runtime.onMessage.addListener((message, sender, answer) => {
       await configureSchedule(false)
       await chrome.storage.local.remove(['binding', 'lastCapture', 'scheduledOffset', 'scheduleResult'])
       await chrome.storage.local.set({ automatic: false })
+      await chrome.scripting.unregisterContentScripts({ ids: [SITE_BRIDGE] }).catch(() => {})
       return { ok: true }
+    }
+    if (siteCheck) {
+      const { binding } = await chrome.storage.local.get('binding')
+      if (!binding || new URL(sender.url).origin !== binding.origin || message.cabinetId !== binding.cabinetId) {
+        return { error: 'Подключите в расширении вкладку этого кабинета MarketOps.' }
+      }
+      return runSchedule()
     }
     if (scheduledNow) return runSchedule()
     if (capture) return captureNow(message.tabId)

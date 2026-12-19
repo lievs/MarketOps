@@ -6,3 +6,4 @@ asyncpg==0.31.0
 alembic==1.18.4
 cryptography==46.0.7
 httpx==0.28.1
+xlsxwriter==3.2.9

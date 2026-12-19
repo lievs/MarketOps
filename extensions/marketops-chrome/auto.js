@@ -61,6 +61,6 @@
   window.addEventListener('pageshow', () => schedule())
   chrome.runtime.onMessage.addListener((message, sender, reply) => {
     if (sender.id !== chrome.runtime.id || message?.action !== 'read-scheduled') return false
-    reply(MarketOpsPriceReader.read())
+    reply(MarketOpsPriceReader.inspect())
   })
 })()

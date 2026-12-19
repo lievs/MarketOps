@@ -609,6 +609,40 @@ function CompetitorForm({ root, revision, onSaved }: { root: string; revision: n
   </form>
 }
 
+type BrowserPriceCheck = { attempted: number; saved: number; unavailable: number; reasons?: Record<string, number> }
+
+function checkCompetitorsInBrowser(cabinetId: string): Promise<BrowserPriceCheck> {
+  const requestId = window.crypto.randomUUID()
+  return new Promise((resolve, reject) => {
+    function finish() {
+      window.clearTimeout(timeout)
+      window.removeEventListener('message', receive)
+    }
+    let timeout = window.setTimeout(() => {
+      finish()
+      reject(new Error('Откройте расширение MarketOps 1.0.2 и подключите эту вкладку.'))
+    }, 2000)
+    function receive(event: MessageEvent) {
+      const message = event.data
+      if (event.source !== window || event.origin !== location.origin || message?.type !== 'marketops:price-check-result'
+          || message.requestId !== requestId) return
+      if (message.accepted) {
+        window.clearTimeout(timeout)
+        timeout = window.setTimeout(() => {
+          finish()
+          reject(new Error('Расширение не завершило проверку. Проверьте состояние в его окне.'))
+        }, 360_000)
+        return
+      }
+      finish()
+      if (message.result?.ok && message.result.summary) resolve(message.result.summary)
+      else reject(new Error(message.result?.error ?? 'Расширение не вернуло результат проверки.'))
+    }
+    window.addEventListener('message', receive)
+    window.postMessage({ type: 'marketops:check-prices', requestId, cabinetId }, location.origin)
+  })
+}
+
 function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: string; cabinetId: string; revision: number; onCreate: () => void; refresh: () => void }) {
   const readOnly = useContext(CabinetReadOnly)
   const [captured, setCaptured] = useState(0)
@@ -619,6 +653,7 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
     return () => document.removeEventListener('marketops:browser-price-saved', update)
   }, [])
   const [selected, setSelected] = useState<Competitor | null>(null)
+  const [removing, setRemoving] = useState<Competitor | null>(null)
   const { busy, error, run } = useAction()
   const [feedback, setFeedback] = useState('')
   const priceErrors: Record<string, string> = {
@@ -631,8 +666,15 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
   return <Panel title="Цены конкурентов" action={!readOnly && <div className="toolbar">
     <a className="button" href="/downloads/chrome" target="_blank" rel="noopener">Скачать расширение Chrome</a>
     <button className="button" disabled={busy || !(query.value?.items.some(item => item.marketplace === 'wildberries'))} onClick={() => void run(async () => {
-      const result = await api<{ attempted: number; updated: number }>(root + '/competitors/refresh', 'POST', {})
-      setFeedback(result.attempted ? `Проверено: ${result.attempted}. Получены цены: ${result.updated}.` : 'Цены уже проверялись в последнюю минуту.')
+      setFeedback('Проверка в Chrome…')
+      try {
+        const result = await checkCompetitorsInBrowser(cabinetId)
+        const blocked = result.reasons?.blocked
+        setFeedback(`Проверено: ${result.attempted}. Сохранено цен: ${result.saved}. Без цены: ${result.unavailable}.${blocked ? ` WB ограничил доступ к ${blocked} карточкам.` : ''}`)
+      } catch (error) {
+        setFeedback('')
+        throw error
+      }
       refresh()
     })}><RefreshCw size={15} /> Проверить цены</button>
     <button className="button primary" onClick={onCreate}><CirclePlus size={16} /> Конкурент</button>
@@ -647,7 +689,7 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
       </ol>
     </details>}
     {feedback && <div className="finance-note" role="status">{feedback}</div>}
-    {error && !selected && <div className="error" role="alert">{error}</div>}
+    {error && !selected && !removing && <div className="error" role="alert">{error}</div>}
     <Data query={query}>{data => data.items.length ? <Table dense headers={['Карточка', 'Ваш артикул', 'Цена до скидки', 'Цена без кошелька', 'С WB Кошельком', 'Источник и статус', 'Действие']}>
       {data.items.map(item => {
         const fromBrowser = item.browser_prices?.discounted
@@ -664,10 +706,28 @@ function Competitors({ root, cabinetId, revision, onCreate, refresh }: { root: s
           <td>{item.sku}</td><td>{preciseMoney(item.prices.regular?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
           <td>{preciseMoney(item.browser_prices?.wallet?.price)}</td>
           <td>{status}{observed && <small>{timeFormat.format(new Date(observed))}</small>}</td>
-          <td>{!readOnly && <button className="text-button" onClick={() => setSelected(item)}>Внести цену</button>}</td>
+          <td>{!readOnly && <div className="toolbar">
+            <button className="text-button" onClick={() => setSelected(item)}>Внести цену</button>
+            <button className="text-button danger" onClick={() => setRemoving(item)}>Удалить</button>
+          </div>}</td>
         </tr>
       })}
     </Table> : <Empty>Привяжите карточку конкурента к своему товару</Empty>}</Data>
+    {removing && <Dialog title="Удалить конкурента" onClose={() => setRemoving(null)}>
+      <div className="form">
+        <p>Карточка {removing.external_sku} и её история цен будут удалены из кабинета.</p>
+        <div className="toolbar">
+          <button className="button" disabled={busy} onClick={() => setRemoving(null)}>Отмена</button>
+          <button className="button primary" disabled={busy} onClick={() => void run(async () => {
+            await api(root + '/competitors/' + encodeURIComponent(removing.id), 'DELETE')
+            setRemoving(null)
+            setFeedback('Конкурент удалён.')
+            refresh()
+          })}>Удалить конкурента</button>
+        </div>
+        {error && <div className="error" role="alert">{error}</div>}
+      </div>
+    </Dialog>}
     {selected && <Dialog title="Цена конкурента" onClose={() => setSelected(null)}><form className="form" onSubmit={event => {
       event.preventDefault()
       const data = new FormData(event.currentTarget)
@@ -756,7 +816,7 @@ type FinanceOperation = {
   adjustments: string; details?: Record<string, string>
 }
 type FinanceOperationsData = {
-  items: FinanceOperation[]; operations: string[]; groups: { operation: string; count: number }[]; total: number; page_size: number
+  items: FinanceOperation[]; operations: string[]; groups: { operation: string; count: number; settlement: string }[]; total: number; page_size: number
   date_from: string; date_to: string; first_date: string | null; last_date: string | null
 }
 
@@ -997,14 +1057,14 @@ function FinanceActs({ root, revision, refresh, chooseRange }: {
   </section>
 }
 
-function FinanceOperationGroup({ label, count, path, revision, show }: {
-  label: string; count: number; path: string; revision: number; show: (row: FinanceOperation) => void
+function FinanceOperationGroup({ label, count, settlement, path, revision, show }: {
+  label: string; count: number; settlement: string; path: string; revision: number; show: (row: FinanceOperation) => void
 }) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const query = useQuery<FinanceOperationsData>(open ? path + '&page=' + page : null, revision)
   return <details className="finance-group" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{label || 'Операция WB'} <span className="muted">{intFormat.format(count)}</span></summary>
+    <summary>{label || 'Операция WB'} <span className="muted">{intFormat.format(count)} опер. · итог {preciseMoney(settlement)}</span></summary>
     <Data query={query}>{data => <>
       <Table dense headers={['Дата', 'Операция', 'Артикул WB', 'Реализация / возврат', 'К перечислению', 'Удержания', 'Итог']}>
         {data.items.map(row => <tr key={row.id}>
@@ -1038,11 +1098,13 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
   const params = new URLSearchParams(dates)
   if (operation) params.set('operation', operation)
   if (sku) params.set('sku', sku)
+  const download = '/api/v1' + root + '/finance-operations/export.xlsx?' + params.toString()
   params.set('grouped', 'true')
   const query = useQuery<FinanceOperationsData>(root + '/finance-operations?' + params, revision)
   const ready = cabinet.marketplace === 'wildberries' && !cabinet.demo
 
-  return <Panel title="Операции Wildberries" detail="Детализация финансового отчёта по дате операции">
+  return <Panel title="Операции Wildberries" detail="Детализация финансового отчёта по дате операции"
+    action={ready && <a className="button" href={download}>Скачать Excel</a>}>
     <form className="finance-filters" onSubmit={event => {
       event.preventDefault()
       const form = new FormData(event.currentTarget)
@@ -1083,7 +1145,7 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
         if (sku) scope.set('sku', sku)
         scope.set('operation', group.operation)
         const path = root + '/finance-operations?' + scope
-        return <FinanceOperationGroup key={path} label={group.operation} count={group.count} path={path} revision={revision} show={setCurrent} />
+        return <FinanceOperationGroup key={path} label={group.operation} count={group.count} settlement={group.settlement} path={path} revision={revision} show={setCurrent} />
       }) : <Empty>{ready ? 'Нет операций за выбранный период' : 'Детализация доступна для подключённого кабинета Wildberries'}</Empty>}
     </>}</Data>
     {current && <Dialog title={current.operation ?? 'Финансовая операция'} onClose={() => setCurrent(null)}>

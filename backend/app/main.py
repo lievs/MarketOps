@@ -15,15 +15,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from . import analytics
 from .automation import automation, enqueue
 from .db import Cabinet, CabinetViewer, Login, ROOT, Record, Session, User, initialize, timestamp
 from .demo import seed
-from .finance_balance import balance_statement
+from .finance_balance import balance_statement, finance_windows, is_covered
 from .finance_load import ACTIVE as LOAD_ACTIVE, KIND as FINANCE_LOAD, MIN_INTERVAL, queue_months, retry_load, run_worker as run_finance_worker
+from .finance_operations import OPERATION, finance_scope, operation_filters, operation_groups, operation_row, operations_xlsx
 from .ingest import audit, ingest
 from .models import (Account, AccountName, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
                      NotificationPreferences, PriceSample, Rule, TelegramDiscovery, TelegramInput)
@@ -35,7 +36,6 @@ from .security import (COOKIE, check_csrf, current_user, decrypt, encrypt, login
                        new_user, password_hash, session_cookies, token_hash)
 from .store import get, put, records
 from .wb_data import STREAMS as WB_STREAMS, fetch_balance, stream_statuses, sync_wb_data
-from .wb_reports import FINANCE_COSTS
 
 LOGGER = logging.getLogger("marketops")
 LOCKS = tuple(asyncio.Lock() for _ in range(64))
@@ -620,30 +620,30 @@ async def finance_operations(date_from: date | None = None, date_to: date | None
                              page: int = Query(1, ge=1, le=100_000), context=Depends(scoped)):
     db, cabinet = context
     start, end = period(cabinet, date_from, date_to)
-    scope = (Record.cabinet_id == cabinet.id, Record.kind == "wb_finance")
-    interval = (*scope, Record.day.between(str(start), str(end)))
-    operation_name = func.coalesce(Record.payload["operation"].as_string(), "")
-    types = sorted(name for name in (await db.scalars(select(operation_name).where(*interval).distinct())).all() if name)
-    filters = list(interval)
-    if operation is not None:
-        filters.append(operation_name == operation)
-    if sku:
-        filters.append(Record.subject == sku)
-    count = await db.scalar(select(func.count()).select_from(Record).where(*filters))
-    groups = (await db.execute(select(operation_name, func.count()).select_from(Record)
-                               .where(*filters).group_by(operation_name).order_by(operation_name))).all() if grouped else []
+    interval = operation_filters(cabinet, start, end)
+    types = sorted(name for name in (await db.scalars(select(OPERATION).where(*interval).distinct())).all() if name)
+    filters = operation_filters(cabinet, start, end, operation, sku)
+    groups = await operation_groups(db, filters) if grouped else []
+    count = sum(group["count"] for group in groups) if grouped else await db.scalar(select(func.count()).select_from(Record).where(*filters))
     rows = [] if grouped else (await db.scalars(select(Record).where(*filters).order_by(Record.day.desc(), Record.key.desc())
                             .offset((page - 1) * 50).limit(50))).all()
-    first, last = (await db.execute(select(func.min(Record.day), func.max(Record.day)).where(*scope))).one()
-    items = []
-    for row in rows:
-        item = row.payload
-        cost = sum(Decimal(item[key]) for key in FINANCE_COSTS)
-        net = Decimal(item["payout"]) - cost + Decimal(item["adjustments"])
-        items.append(item | {"id": row.key, "withholdings": str(cost), "settlement": str(net)})
-    return {"items": items, "operations": types, "total": count, "page_size": 50,
-            "groups": [{"operation": key, "count": count} for key, count in groups],
+    first, last = (await db.execute(select(func.min(Record.day), func.max(Record.day)).where(*finance_scope(cabinet)))).one()
+    return {"items": [operation_row(row) for row in rows], "operations": types, "total": count, "page_size": 50,
+            "groups": groups,
             "date_from": str(start), "date_to": str(end), "first_date": first, "last_date": last}
+
+
+@cabinets.get("/finance-operations/export.xlsx")
+async def finance_operations_export(date_from: date | None = None, date_to: date | None = None,
+                                    operation: str | None = Query(None, max_length=160),
+                                    sku: str | None = Query(None, max_length=80), context=Depends(scoped)):
+    db, cabinet = context
+    start, end = period(cabinet, date_from, date_to)
+    covered = is_covered(await finance_windows(db, cabinet), start, end)
+    report = await operations_xlsx(db, operation_filters(cabinet, start, end, operation, sku), start, end, covered)
+    return Response(report, media_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    headers={"Content-Disposition": f'attachment; filename="marketops-finance-{start}-{end}.xlsx"',
+                             "Cache-Control": "private, no-store"})
 
 
 @cabinets.get("/finance-balance")
@@ -797,6 +797,15 @@ async def price_history(link_id: str, context=Depends(scoped)):
     await require(context, "competitor", link_id)
     rows = await records(*context, "price_sample", subject=link_id)
     return {"items": sorted((row.payload for row in rows), key=lambda item: item["observed_at"], reverse=True)[:100]}
+
+
+@cabinets.delete("/competitors/{link_id}", status_code=204)
+async def delete_competitor(link_id: str, context=Depends(scoped)):
+    db, cabinet = context
+    row = await require(context, "competitor", link_id)
+    await db.execute(delete(Record).where(Record.cabinet_id == cabinet.id, Record.kind == "price_sample",
+                                           Record.subject == link_id))
+    await db.delete(row)
 
 
 @cabinets.post("/competitors/{link_id}/samples", status_code=201)
@@ -1048,7 +1057,7 @@ async def chrome_download_page():
 @app.api_route("/downloads/marketops-chrome.zip", methods=["GET", "HEAD"], include_in_schema=False)
 async def chrome_extension():
     directory = ROOT / "extensions" / "marketops-chrome"
-    files = ("manifest.json", "background.js", "collector.js", "auto.js", "popup.html", "popup.js", "popup.css", "README.txt")
+    files = ("manifest.json", "background.js", "collector.js", "auto.js", "marketops.js", "popup.html", "popup.js", "popup.css", "README.txt")
     if not all((directory / filename).is_file() for filename in files):
         raise HTTPException(404, "Архив расширения недоступен.")
     archive = BytesIO()

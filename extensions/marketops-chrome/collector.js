@@ -9,23 +9,32 @@
     return cleaned
   }
 
-  function visible(container, id) {
-    return [...container.querySelectorAll(`[data-testid="${id}"]`)].find(element => element.getClientRects().length)
+  function visible(container, selector) {
+    return [...container.querySelectorAll(selector)].find(element => element.getClientRects().length)
   }
 
   function read() {
     const sku = skuFromPath(location.pathname)
     if (!sku) return null
-    const card = document.querySelector(`[data-testid="${sku}"]`)
     const productPage = document.querySelector('.product-page[data-testid]')
-    if (!card && productPage && /^\d+$/.test(productPage.dataset.testid ?? '') && productPage.dataset.testid !== sku) return null
-    const scope = card ?? document
-    const finalPrice = amount(visible(scope, 'product-price-final')?.textContent)
+    if (productPage && /^\d+$/.test(productPage.dataset.testid ?? '') && productPage.dataset.testid !== sku) return null
+    const marked = document.querySelector(`[data-testid="${sku}"]`)
+    const scope = productPage ?? (marked?.querySelector('[data-testid="product-price-final"], .price-block__final-price') ? marked : document)
+    const currentPrice = visible(scope, '[data-testid="product-price-final"], .price-block__final-price, ins[class*="priceBlockFinalPrice"]')
+    const finalPrice = amount(currentPrice?.textContent)
     if (!finalPrice) return null
-    const wallet = visible(scope, 'product-price-wallet')
+    const wallet = visible(scope, '[data-testid="product-price-wallet"], button[class*="priceBlockWalletPrice"]')
     const walletPrice = amount((wallet?.querySelector('h3, [role="heading"]') ?? wallet)?.textContent)
     return { sku, final_price: finalPrice, wallet_price: walletPrice }
   }
 
-  globalThis.MarketOpsPriceReader = { read }
+  function inspect() {
+    const sample = read()
+    if (sample) return { sample }
+    const text = document.title + ' ' + (document.body?.textContent ?? '').slice(0, 1400)
+    const blocked = /доступ ограничен|подтвердите, что вы не робот|access denied|too many requests|security check/i.test(text)
+    return { reason: blocked ? 'blocked' : 'no_price' }
+  }
+
+  globalThis.MarketOpsPriceReader = { read, inspect }
 })()

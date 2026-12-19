@@ -8,6 +8,7 @@ from unittest.mock import AsyncMock, patch
 from io import BytesIO
 from uuid import uuid4
 from zipfile import ZipFile
+from xml.etree import ElementTree
 
 from fastapi.testclient import TestClient
 
@@ -134,7 +135,18 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(operations["items"][0]["settlement"], "370")
         grouped = self.request("GET", f"/finance-operations?date_from={day}&date_to={day}&grouped=true")
         self.assertEqual(grouped["items"], [])
-        self.assertEqual(grouped["groups"], [{"operation": "Продажа", "count": 1}])
+        self.assertEqual(grouped["groups"][0]["operation"], "Продажа")
+        self.assertEqual(grouped["groups"][0]["count"], 1)
+        self.assertEqual(float(grouped["groups"][0]["settlement"]), 370)
+        report_file = self.client.get(f"{self.root}/finance-operations/export.xlsx?date_from={day}&date_to={day}&sku=123")
+        self.assertEqual(report_file.status_code, 200)
+        self.assertIn(".xlsx", report_file.headers["content-disposition"])
+        with ZipFile(BytesIO(report_file.content)) as workbook:
+            ns = {"x": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
+            details = ElementTree.fromstring(workbook.read("xl/worksheets/sheet2.xml"))
+            self.assertEqual(details.findtext(".//x:c[@r='T2']/x:v", namespaces=ns), "370")
+            summary = ElementTree.fromstring(workbook.read("xl/worksheets/sheet1.xml"))
+            self.assertEqual(float(summary.findtext(".//x:c[@r='C4']/x:v", namespaces=ns)), 370)
         self.assertEqual(self.request("GET", "/finance-operations?sku=124")["total"], 0)
         statement_url = f"/finance-balance?date_from={day}&date_to={day}"
         balance = self.request("GET", statement_url)
@@ -508,6 +520,12 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(len(self.request("GET", f"/competitors/{link['id']}/samples")["items"]), 2)
         self.request("POST", "/competitors/browser-samples", {"sku": sample["sku"], "final_price": "1900"}, expected=201)
         self.assertNotIn("wallet", self.request("GET", "/competitors")["items"][0]["browser_prices"])
+        self.request("DELETE", f"/competitors/{link['id']}", expected=204)
+        self.assertEqual(self.request("GET", "/competitors/browser-targets")["items"], [])
+        self.request("POST", "/competitors/browser-samples", sample, expected=404)
+        reopened = self.request("POST", "/inventory/A101/competitors",
+                                {"marketplace": "wildberries", "external_sku": sample["sku"]}, expected=201)
+        self.assertEqual(self.request("GET", f"/competitors/{reopened['id']}/samples")["items"], [])
 
     def test_chrome_extension_download(self):
         self.client.cookies.clear()
@@ -521,6 +539,7 @@ class MarketOpsTest(unittest.TestCase):
         with ZipFile(BytesIO(result.content)) as archive:
             self.assertIn("manifest.json", archive.namelist())
             self.assertIn("background.js", archive.namelist())
+            self.assertIn("marketops.js", archive.namelist())
 
     def test_cabinet_viewer_can_read_shared_finance_but_cannot_change_it(self):
         name = f"viewer-{uuid4().hex[:8]}"
