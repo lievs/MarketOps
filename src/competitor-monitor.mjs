@@ -1,5 +1,7 @@
 import { createHash } from "node:crypto";
 
+const wbPriceKind = "wb-without-wallet";
+
 const numberOrNull = (value) => {
   const parsed = Number(String(value ?? "").replace(/[^0-9.,-]/g, "").replace(/\s/g, "").replace(",", "."));
   return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
@@ -13,7 +15,21 @@ function firstMatch(text, patterns) {
   return null;
 }
 
-function parseCard(html, url) {
+function wbFinalPrice(html) {
+  const matches = html.matchAll(/<ins\b[^>]*\sdata-testid\s*=\s*(["'])product-price-final\1[^>]*>([\s\S]*?)<\/ins\s*>/gi);
+  const prices = new Set();
+  for (const match of matches) {
+    const value = match[2].replace(/<[^>]*>/g, "")
+      .replace(/&(?:nbsp|thinsp|#0*(?:160|8239|8201)|#x0*(?:a0|202f|2009));/gi, " ")
+      .replace(/&(?:#0*8381|#x0*20bd);/gi, "₽").trim();
+    if (!/^\d+(?:\s\d{3})*(?:[.,]\d{1,2})?\s*(?:₽|руб\.?)?$/i.test(value)) continue;
+    const price = numberOrNull(value);
+    if (price !== null) prices.add(price);
+  }
+  return prices.size === 1 ? prices.values().next().value : null;
+}
+
+function parseCard(html, url, priceKind) {
   const jsonLd = [];
   for (const match of html.matchAll(/<script[^>]+type=["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi)) {
     try {
@@ -26,7 +42,8 @@ function parseCard(html, url) {
   const rating = product.aggregateRating || {};
   const title = product.name || firstMatch(html, [/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)/i, /<title[^>]*>([^<]+)/i]);
   const image = Array.isArray(product.image) ? product.image[0] : product.image || firstMatch(html, [/<meta[^>]+property=["']og:image["'][^>]+content=["']([^"']+)/i]);
-  const price = numberOrNull(offer.price || firstMatch(html, [/<meta[^>]+property=["']product:price:amount["'][^>]+content=["']([^"']+)/i, /"price"\s*:\s*["']?([0-9.,]+)/i]));
+  const price = priceKind === wbPriceKind ? wbFinalPrice(html)
+    : numberOrNull(offer.price || firstMatch(html, [/<meta[^>]+property=["']product:price:amount["'][^>]+content=["']([^"']+)/i, /"price"\s*:\s*["']?([0-9.,]+)/i]));
   const ratingValue = numberOrNull(rating.ratingValue || firstMatch(html, [/"ratingValue"\s*:\s*["']?([0-9.,]+)/i]));
   const reviews = numberOrNull(rating.reviewCount || rating.ratingCount || firstMatch(html, [/"reviewCount"\s*:\s*["']?([0-9 ]+)/i]));
   const card = { title, price, rating: ratingValue, reviews, image: image || null, url };
@@ -42,7 +59,9 @@ export async function collectCompetitorObservation(tracker) {
   });
   if (!response.ok) throw new Error(`Страница вернула HTTP ${response.status}.`);
   const html = await response.text();
-  const card = parseCard(html, tracker.url);
+  const isWb = /(^|\.)wildberries\.ru$/i.test(new URL(tracker.url).hostname);
+  const priceKind = isWb ? wbPriceKind : undefined;
+  const card = parseCard(html, tracker.url, priceKind);
   if (tracker.searchUrl) {
     try {
       const searchResponse = await fetch(tracker.searchUrl, { headers: { "User-Agent": "MarketOps competitor monitor/1.0", Accept: "text/html,application/xhtml+xml" }, signal: AbortSignal.timeout(15000) });
@@ -55,20 +74,25 @@ export async function collectCompetitorObservation(tracker) {
       }
     } catch { card.position = null; }
   }
-  return { capturedAt: new Date().toISOString(), source: "public-page", ...card };
+  return { capturedAt: new Date().toISOString(), source: "public-page", priceKind, ...card };
+}
+
+function comparablePrice(tracker, observation) {
+  const prior = tracker.observations?.findLast((item) => item.priceKind === observation.priceKind && Number.isFinite(item.price));
+  return prior?.price ?? (observation.priceKind ? null : tracker.currentPrice ?? tracker.lastPrice);
 }
 
 export function compareCompetitor(tracker, observation) {
   const previous = tracker.observations?.at(-1) || null;
   const reasons = [];
-  const previousPrice = tracker.observations?.findLast((item) => Number.isFinite(item.price))?.price ?? tracker.currentPrice ?? tracker.lastPrice;
+  const previousPrice = comparablePrice(tracker, observation);
   if (Number.isFinite(previousPrice) && Number.isFinite(observation.price) && previousPrice !== observation.price) {
     reasons.push(`цена: ${previousPrice} → ${observation.price}`);
   }
   if (!previous) return { changed: reasons.length > 0, reasons, previous: previousPrice == null ? null : { price: previousPrice } };
   if (previous.rating !== null && observation.rating !== null && previous.rating !== observation.rating) reasons.push(`рейтинг: ${previous.rating} → ${observation.rating}`);
   if (previous.reviews !== null && observation.reviews !== null && previous.reviews !== observation.reviews) reasons.push(`отзывы: ${previous.reviews} → ${observation.reviews}`);
-  if (previous.fingerprint && observation.fingerprint && previous.fingerprint !== observation.fingerprint) reasons.push("карточка изменилась");
+  if (previous.priceKind === observation.priceKind && previous.fingerprint && observation.fingerprint && previous.fingerprint !== observation.fingerprint) reasons.push("карточка изменилась");
   if (previous.position !== undefined && observation.position !== undefined && previous.position !== observation.position) reasons.push(`позиция: ${previous.position} → ${observation.position}`);
   return { changed: reasons.length > 0, reasons, previous };
 }
@@ -82,9 +106,10 @@ export async function refreshCompetitors(state, store, { force = false } = {}) {
       const observation = await collectCompetitorObservation(tracker);
       const comparison = compareCompetitor(tracker, observation);
       const observations = [...(tracker.observations || []), observation].slice(-180);
-      const previousPrice = tracker.currentPrice ?? tracker.lastPrice ?? null;
+      const previousPrice = observation.priceKind ? comparablePrice(tracker, observation) : tracker.currentPrice ?? tracker.lastPrice ?? null;
       const patch = { observations, lastCheckedAt: observation.capturedAt, lastCard: observation,
-        status: observation.price === null ? "unavailable" : "ok", lastError: observation.price === null ? "Цена не найдена" : null };
+        status: observation.price === null ? "unavailable" : "ok", lastError: observation.price === null
+          ? (observation.priceKind === wbPriceKind ? "Цена без WB Кошелька не найдена" : "Цена не найдена") : null };
       if (Number.isFinite(observation.price)) {
         Object.assign(patch, {
           lastPrice: observation.price, currentPrice: observation.price, previousPrice,

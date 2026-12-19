@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { analyzeState } from "../src/analytics.mjs";
 import { analyzeJournalEntry, buildMonitoringAlerts, buildMonitoringReport, projectedStock, campaignDay, closedDays, importMonitoringFacts, promotionFacts, shiftDay } from "../src/monitoring.mjs";
 import { acknowledgeTelegramPage, dailyReportDue, dispatchTelegramBridge, formatMonitoringDaily, nextTelegramJob, telegramMessages } from "../src/telegram-delivery.mjs";
-import { compareCompetitor } from "../src/competitor-monitor.mjs";
+import { collectCompetitorObservation, compareCompetitor } from "../src/competitor-monitor.mjs";
 import { syncMarketplaceData } from "../src/marketplaces.mjs";
 
 const now = new Date("2026-12-16T22:30:00Z");
@@ -394,6 +394,26 @@ test("журнал сравнивает полные дни и цены конк
   assert.equal(result.change, 100);
   const comparison = compareCompetitor({ observations: [{ price: 100 }, { price: null }] }, { price: 120 });
   assert.ok(comparison.reasons.includes("цена: 100 → 120"));
+});
+
+test("конкурент WB: цена без кошелька берётся из карточки и сравнивается с той же ценой", async (t) => {
+  const tracker = { url: "https://www.wildberries.ru/catalog/223878041/detail.aspx", currentPrice: 1786 };
+  const ambiguousPrice = '<script type="application/ld+json">{"@type":"Product","offers":{"price":1786}}</script>' +
+    '<button data-testid="product-price-wallet"><h3>1&nbsp;786&nbsp;₽</h3></button>';
+  let html = `${ambiguousPrice}<ins class="price" data-testid="product-price-final">1&nbsp;842&nbsp;₽</ins>`;
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async () => new Response(html, { status }));
+  const current = await collectCompetitorObservation(tracker);
+  assert.equal(current.price, 1842);
+  assert.equal(compareCompetitor({ ...tracker, observations: [{ price: 1786, fingerprint: "old" }] }, current).changed, false);
+  assert.ok(compareCompetitor({ ...tracker, observations: [{ ...current, price: 1800 }, { ...current, price: null }] }, current)
+    .reasons.includes("цена: 1800 → 1842"));
+
+  html = ambiguousPrice;
+  assert.equal((await collectCompetitorObservation(tracker)).price, null);
+  assert.equal((await collectCompetitorObservation({ url: "https://www.ozon.ru/product/example/" })).price, 1786);
+  status = 498;
+  await assert.rejects(collectCompetitorObservation(tracker), /HTTP 498/);
 });
 
 test("избыточный сток WB включает возвраты и не учитывает ожидаемые выкупы", () => {
