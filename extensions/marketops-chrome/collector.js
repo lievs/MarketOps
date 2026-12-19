@@ -44,8 +44,19 @@
       element => (element.querySelector('h3, [role="heading"]') ?? element).textContent)
     if (!finalPrice && !walletPrice) return null
     const regularPrice = visibleAmount(scope, '[data-testid="product-price-old"], [data-testid="product-price-original"], .price-block__old-price, del[class*="priceBlockOldPrice"]')
-    const name = visibleText(scope, ['[data-testid="product-name"]', '.product-page__title', 'h1'], 500)
-    const brand = visibleText(scope, ['[data-testid="product-brand"]', '.product-page__brand', '.product-page__header .product-page__brand-name', '[class*="productBrandName"]'], 300)
+    // WB periodically changes its generated class names. Keep semantic/test ids
+    // first, then use stable fragments visible in the current product markup.
+    const name = visibleText(scope, [
+      '[data-testid="product-name"]', '[data-testid="product-title"]',
+      '.product-page__title', '[class*="productPage"] h1',
+      '[class*="productPage"] h2', 'h1', 'h2'
+    ], 500)
+    const brand = visibleText(scope, [
+      '[data-testid="product-brand"]', '[data-testid="brand"]',
+      '.product-page__brand', '.product-page__header .product-page__brand-name',
+      '[class*="productBrandName"]', '[class*="categoryLinkBrand"]',
+      '[class*="brandLink"]'
+    ], 300)
     return { sku, final_price: finalPrice, wallet_price: walletPrice, regular_price: regularPrice, brand, name }
   }
 
