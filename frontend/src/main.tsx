@@ -1,4 +1,4 @@
-import { createContext, FormEvent, ReactNode, useContext, useEffect, useRef, useState } from 'react'
+import { createContext, FormEvent, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, AudioLines, Bell, Boxes, CalendarDays,
@@ -1176,7 +1176,8 @@ type SheetGroup = { label: string; count: number; totals: Record<string, number>
 type SheetSchema = { columns: string[]; fields: Record<string, number> }
 type SheetSummaryData = SheetSchema & {
   configured: boolean; url: string | null; synced_at: string | null; error: string | null
-  categories: SheetGroup[]; accounts: string[]; statuses: string[]; total: number; horizon: string
+  articles: SheetGroup[]; total_articles: number; article_page_size: number
+  accounts: string[]; statuses: string[]; total: number; horizon: string
 }
 type SheetPage<T> = { items: T[]; total: number; page_size: number }
 type SheetRow = { cells: string[]; risk: SheetRisk | null }
@@ -1203,12 +1204,12 @@ function sheetHeaderLines(label: string) {
   return best
 }
 
-function SheetGroupRow({ group, schema, open, toggle, article = false }: {
-  group: SheetGroup; schema: SheetSchema; open: boolean; toggle: () => void; article?: boolean
+function SheetGroupRow({ group, schema, open, toggle }: {
+  group: SheetGroup; schema: SheetSchema; open: boolean; toggle: () => void
 }) {
   const totals = new Map(supplyTotals.map(key => [schema.fields[key], group.totals[key]]))
   const labelSpan = Math.min(5, ...totals.keys())
-  return <tr className={article ? 'sheet-article-row' : 'sheet-category-row'}>
+  return <tr className="sheet-article-row">
     <th scope="row" colSpan={labelSpan}>
       <button className="sheet-toggle" aria-expanded={open} onClick={toggle}>
         <ChevronDown size={14} aria-hidden="true" />{group.label}
@@ -1243,7 +1244,7 @@ function SheetArticle({ group, path, schema, revision }: { group: SheetGroup; pa
   const [page, setPage] = useState(1)
   const query = useQuery<SheetPage<SheetRow>>(open ? path + '&' + new URLSearchParams({ article: group.label, page: String(page) }) : null, revision)
   return <>
-    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} article />
+    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} />
     {open && <SheetRequestRow query={query} columns={schema.columns.length} />}
     {open && query.value && <>
       {query.value.items.map((row, index) => <tr key={index} className={row.risk ? 'sheet-data-risk-' + row.risk : undefined}>
@@ -1261,23 +1262,13 @@ function SheetArticle({ group, path, schema, revision }: { group: SheetGroup; pa
   </>
 }
 
-function SheetCategory({ group, route, filters, schema, revision }: {
-  group: SheetGroup; route: string; filters: URLSearchParams; schema: SheetSchema; revision: number
-}) {
-  const [open, setOpen] = useState(false)
-  const [page, setPage] = useState(1)
-  const params = new URLSearchParams(filters)
-  params.set('category', group.label)
-  const path = route + '?' + params
-  const query = useQuery<SheetPage<SheetGroup>>(open ? path + '&page=' + page : null, revision)
-  return <>
-    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} />
-    {open && <SheetRequestRow query={query} columns={schema.columns.length} />}
-    {open && query.value && <>
-      {query.value.items.map(item => <SheetArticle key={item.label} group={item} path={path} schema={schema} revision={revision} />)}
-      <SheetPagination page={page} total={query.value.total} size={query.value.page_size} change={setPage} columns={schema.columns.length} />
-    </>}
-  </>
+function sheetColumnWidths(schema: SheetSchema) {
+  const special = new Map([
+    [schema.fields.cabinet, 78], [schema.fields.article, 74], [schema.fields.name, 132],
+    [schema.fields.barcode, 90], [schema.fields.key, 108], [schema.fields.status, 95],
+  ])
+  return schema.columns.map((label, index) => special.get(index) ??
+    Math.max(48, Math.min(96, 8 + 6 * Math.max(...sheetHeaderLines(label).map(line => line.length)))))
 }
 
 function SheetSummary({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
@@ -1288,15 +1279,26 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
   const [showColumnFilters, setShowColumnFilters] = useState(false)
   const [columnDraft, setColumnDraft] = useState<Record<number, string>>({})
   const [columnFilters, setColumnFilters] = useState<Record<number, string>>({})
+  const [page, setPage] = useState(1)
   const [poll, setPoll] = useState(0)
+  const lastScrollLeft = useRef(0)
+  const restoreTableScroll = useCallback((element: HTMLDivElement | null) => {
+    if (element) element.scrollLeft = lastScrollLeft.current
+  }, [])
   const route = root + '/sheet-summary'
-  const filters = new URLSearchParams({ query: search, account, status })
+  const filters = new URLSearchParams({ query: search, account, status, group_by_article: 'true' })
   for (const [column, value] of Object.entries(columnFilters)) {
     if (value.trim()) filters.append('column_filter', column + ':' + value.trim())
   }
-  const report = useQuery<SheetSummaryData>(route + '?' + filters, revision + poll)
+  const articlePath = route + '?' + filters
+  const report = useQuery<SheetSummaryData>(articlePath + '&page=' + page, revision + poll)
   const { busy, error, run } = useAction()
   const data = report.value
+  const widths = data ? sheetColumnWidths(data) : []
+  function applyColumnFilters(values: Record<number, string>) {
+    setColumnFilters(values)
+    setPage(1)
+  }
   const configured = data?.configured
   useEffect(() => {
     if (!configured) return
@@ -1337,20 +1339,22 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
       <form className="toolbar finance-note" onSubmit={event => {
         event.preventDefault()
         setSearch(String(new FormData(event.currentTarget).get('search') ?? '').trim())
+        setPage(1)
       }}>
         <input name="search" className="field" type="search" aria-label="Поиск по своду" placeholder="Артикул, баркод или товар" />
         <button className="button small">Найти</button>
-        <select className="field" aria-label="Кабинет в таблице" value={account} onChange={event => setAccount(event.target.value)}>
+        <select className="field" aria-label="Кабинет в таблице" value={account} onChange={event => { setAccount(event.target.value); setPage(1) }}>
           <option value="">Все кабинеты таблицы</option>{value.accounts.map(name => <option key={name}>{name}</option>)}
         </select>
-        <select className="field" aria-label="Статус поставки" value={status} onChange={event => setStatus(event.target.value)}>
+        <select className="field" aria-label="Статус поставки" value={status} onChange={event => { setStatus(event.target.value); setPage(1) }}>
           <option value="">Все статусы</option>{value.statuses.map(name => <option key={name}>{name}</option>)}
         </select>
         <button type="button" className="button small" aria-expanded={showColumnFilters}
           onClick={() => setShowColumnFilters(!showColumnFilters)}>Фильтры по столбцам</button>
         {showColumnFilters && <>
-          <button type="button" className="button small" onClick={() => setColumnFilters(columnDraft)}>Применить фильтры</button>
-          <button type="button" className="button small" onClick={() => { setColumnDraft({}); setColumnFilters({}) }}>Сбросить фильтры</button>
+          <button type="button" className="button small" onClick={() => applyColumnFilters(columnDraft)}>Применить фильтры</button>
+          <button type="button" className="button small" onClick={() => { setColumnDraft({}); applyColumnFilters({}) }}>Сбросить фильтры</button>
+          <span className="muted">Например, <code>!=0</code> скрывает нули</span>
         </>}
       </form>
       <div className="finance-note sheet-caption">
@@ -1358,8 +1362,10 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
         <span className="sheet-risk sheet-risk-shortage">Нехватка</span>
         <span className="sheet-risk sheet-risk-excess">Излишек</span>
       </div>
-      {value.columns.length ? <div className="table-wrap supply-table-wrap" role="region" aria-label="Свод поставок" tabIndex={0}>
-        <table className="dense-table supply-table">
+      {value.columns.length ? <div className="table-wrap supply-table-wrap" role="region" aria-label="Свод поставок"
+        tabIndex={0} ref={restoreTableScroll} onScroll={event => { lastScrollLeft.current = event.currentTarget.scrollLeft }}>
+        <table className="dense-table supply-table" style={{ width: widths.reduce((sum, width) => sum + width, 0) }}>
+          <colgroup>{widths.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>
           <thead>
             <tr>{value.columns.map((label, index) => <th scope="col" key={index} title={label}>
               {sheetHeaderLines(label).map((line, position) => <span key={position}>{line}</span>)}
@@ -1368,13 +1374,14 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
               {value.columns.map((label, index) => <td key={index}><input className="field" type="search" maxLength={120}
                 aria-label={`Фильтр: ${label}`} placeholder="Фильтр" value={columnDraft[index] ?? ''}
                 onChange={event => setColumnDraft(previous => ({ ...previous, [index]: event.target.value }))}
-                onKeyDown={event => { if (event.key === 'Enter') setColumnFilters(columnDraft) }} /></td>)}
+                onKeyDown={event => { if (event.key === 'Enter') applyColumnFilters(columnDraft) }} /></td>)}
             </tr>}
           </thead>
           <tbody>
-            {value.categories.length ? value.categories.map(group => <SheetCategory key={group.label + '?' + filters}
-              group={group} route={route} filters={filters} schema={value} revision={rowsRevision} />)
+            {value.articles.length ? value.articles.map(group => <SheetArticle key={group.label + '?' + filters}
+              group={group} path={articlePath} schema={value} revision={rowsRevision} />)
               : <tr><td colSpan={value.columns.length}>По выбранным условиям позиций нет</td></tr>}
+            <SheetPagination page={page} total={value.total_articles} size={value.article_page_size} change={setPage} columns={value.columns.length} />
           </tbody>
         </table>
       </div> : <Empty>По выбранным условиям позиций нет</Empty>}

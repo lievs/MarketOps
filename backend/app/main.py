@@ -451,6 +451,7 @@ async def sync(context=Depends(scoped)):
 async def sheet_summary(query: str = Query("", max_length=150), account: str = Query("", max_length=150),
                         status: str = Query("", max_length=150), category: str | None = Query(None, max_length=150),
                         article: str | None = Query(None, max_length=150), page: int = Query(1, ge=1, le=10_000),
+                        group_by_article: bool = False,
                         column_filter: list[str] | None = Query(None, max_length=50),
                         context=Depends(scoped)):
     filters = {}
@@ -461,7 +462,8 @@ async def sheet_summary(query: str = Query("", max_length=150), account: str = Q
         if term.strip():
             filters[int(column)] = term.strip().casefold()
     return await summary_view(*context, query=query, account=account, status=status,
-                              category=category, article=article, page=page, column_filters=filters)
+                              category=category, article=article, page=page,
+                              group_by_article=group_by_article, column_filters=filters)
 
 
 @cabinets.put("/sheet-summary")

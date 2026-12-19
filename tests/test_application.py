@@ -58,7 +58,7 @@ class MarketOpsTest(unittest.TestCase):
         report = [
             ["Горизонт: 30 дн."], [], headings,
             ["WB", "ART-1", "Рубашка", "101", "wb|123|M", "Хватает", "5", "3", "0", "0", "0", "5"],
-            ["WB", "ART-1", "Рубашка", "102", "wb|123|L", "Не хватает товара", "2", "3", "3", "0", "0", "8"],
+            ["WB", "ART-1", "Рубашка", "102", "wb|123|L", "Не хватает товара", "2", "3", "3", "1", "0", "8"],
             ["WB", "ART-2", "Брюки", "103", "wb|124|M", "Нет продаж", "9", "0", "0", "0", "0", "0"],
         ]
         catalog = [
@@ -87,6 +87,16 @@ class MarketOpsTest(unittest.TestCase):
                                   ("column_filter", "5:не хватает")]).json()
         self.assertEqual(filtered["total"], 1)
         self.assertEqual(filtered["categories"][0]["risks"], {"shortage": 1, "excess": 0})
+        articles = self.request("GET", "/sheet-summary?group_by_article=true&column_filter=9:!=0")
+        self.assertEqual(articles["total"], 1)
+        self.assertEqual(articles["total_articles"], 1)
+        self.assertNotIn("categories", articles)
+        self.assertEqual(articles["articles"][0]["label"], "ART-1")
+        self.assertEqual(articles["articles"][0]["totals"]["ship"], 1)
+        variants = self.request("GET", "/sheet-summary?article=ART-1&column_filter=9:!=0")
+        self.assertEqual([row["cells"][3] for row in variants["items"]], ["102"])
+        zeros = self.request("GET", "/sheet-summary?article=ART-1&column_filter=9:=0")
+        self.assertEqual([row["cells"][3] for row in zeros["items"]], ["101"])
         with patch("app.sheet_summary.fetch_summary", AsyncMock(side_effect=SheetError("Ошибка Google"))):
             self.assertEqual(self.request("POST", "/sheet-summary/sync", {})["error"], "Ошибка Google")
         self.assertEqual(self.request("GET", "/sheet-summary")["total"], 3)

@@ -3,6 +3,7 @@
 import asyncio
 import csv
 import io
+import operator
 import re
 from collections import defaultdict
 from datetime import UTC, datetime, timedelta
@@ -25,6 +26,8 @@ FIELDS = {
     "needed": "Нужно довезти на WB", "ship": "К отгрузке сейчас", "produce": "Нужно произвести",
 }
 TOTALS = ("stock", "in_transit", "needed", "ship", "produce")
+COMPARISONS = {"=": operator.eq, "!=": operator.ne, "<": operator.lt, "<=": operator.le,
+               ">": operator.gt, ">=": operator.ge}
 TARGET_COLUMN = "Нужно на WB на горизонт"
 CATALOG_FIELDS = ("Кабинет", "Артикул продавца", "Баркод", "Предмет", "Ключ товара")
 
@@ -195,33 +198,67 @@ def group_items(items, fields, group):
     return sorted(grouped.values(), key=lambda group: (group["label"] == "Без категории", group["label"].casefold()))
 
 
+def filter_number(value):
+    value = re.sub(r"\s", "", value).replace(",", ".").replace("−", "-").removesuffix("%")
+    if not re.fullmatch(r"[+-]?(?:\d+(?:\.\d+)?|\.\d+)", value):
+        return None
+    return Decimal(value)
+
+
+def column_matcher(term):
+    match = re.match(r"(<=|>=|!=|<>|≠|≤|≥|=|<|>)\s*(.+)$", term)
+    if not match:
+        return lambda cell: term in cell.casefold()
+    symbol, expected = match.groups()
+    symbol = {"<>": "!=", "≠": "!=", "≤": "<=", "≥": ">="}.get(symbol, symbol)
+    compare = COMPARISONS[symbol]
+    expected_number = filter_number(expected)
+    if expected_number is None:
+        return lambda cell: compare(cell.casefold(), expected)
+
+    def numeric_match(cell):
+        value = filter_number(cell)
+        return symbol == "!=" if value is None else compare(value, expected_number)
+
+    return numeric_match
+
+
 async def summary_view(db, cabinet, *, query="", account="", status="", category=None, article=None, page=1,
-                       column_filters=None):
+                       group_by_article=False, column_filters=None):
     settings = await get(db, cabinet, "settings", KEY)
     cached = await get(db, cabinet, SNAPSHOT, KEY)
     result = {key: settings.payload.get(key) if settings else None for key in ("url", "synced_at", "last_attempt_at", "error")}
     result["configured"] = settings is not None
     if cached is None:
-        return result | {"categories": [], "accounts": [], "statuses": [], "columns": [], "fields": {}, "total": 0, "horizon": ""}
+        return result | {"categories": [], "articles": [], "total_articles": 0, "article_page_size": 25,
+                         "accounts": [], "statuses": [], "columns": [], "fields": {}, "total": 0, "horizon": ""}
     snapshot = cached.payload
     fields = dict(snapshot["fields"])
     if TARGET_COLUMN in snapshot["columns"]:
         fields["target"] = snapshot["columns"].index(TARGET_COLUMN)
     rows = snapshot["rows"]
     needle = query.casefold().strip()
+    matchers = [(column, column_matcher(term)) for column, term in (column_filters or {}).items()]
     filtered = [item for item in rows if (not account or item["cells"][fields["cabinet"]] == account)
                 and (not status or item["cells"][fields["status"]] == status)
-                and all(column < len(item["cells"]) and term in item["cells"][column].casefold()
-                        for column, term in (column_filters or {}).items())
+                and all(column < len(item["cells"]) and matches(item["cells"][column]) for column, matches in matchers)
                 and (not needle or any(needle in item["cells"][fields[key]].casefold() for key in ("article", "name", "barcode")))]
-    if category is None:
+
+    def article_of(item):
+        return item["cells"][fields["article"]] or "Без артикула"
+
+    if category is None and article is None:
         options = {key: sorted({row["cells"][fields[key]] for row in rows if row["cells"][fields[key]]})
                    for key in ("cabinet", "status")}
-        return result | {"categories": group_items(filtered, fields, lambda item: item["category"]),
-                         "accounts": options["cabinet"], "statuses": options["status"], "total": len(filtered),
-                         "horizon": snapshot["horizon"], "columns": snapshot["columns"], "fields": fields}
-    filtered = [item for item in filtered if item["category"] == category]
-    article_of = lambda item: item["cells"][fields["article"]] or "Без артикула"
+        result |= {"accounts": options["cabinet"], "statuses": options["status"], "total": len(filtered),
+                   "horizon": snapshot["horizon"], "columns": snapshot["columns"], "fields": fields}
+        if group_by_article:
+            groups = group_items(filtered, fields, article_of)
+            return result | {"articles": groups[(page - 1) * 25:page * 25], "total_articles": len(groups),
+                             "article_page_size": 25}
+        return result | {"categories": group_items(filtered, fields, lambda item: item["category"])}
+    if category is not None:
+        filtered = [item for item in filtered if item["category"] == category]
     if article is None:
         items = group_items(filtered, fields, article_of)
         size = 25
