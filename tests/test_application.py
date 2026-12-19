@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from datetime import date, timedelta
+from decimal import Decimal
 from unittest.mock import AsyncMock, patch
 from io import BytesIO
 from uuid import uuid4
@@ -528,11 +529,18 @@ class MarketOpsTest(unittest.TestCase):
         self.assertNotIn("NEW", [row["sku"] for row in self.request("GET", "/inventory")["items"]])
 
     def test_standalone_competitor_metadata_and_alert(self):
-        with patch("app.main.wb_public_prices", AsyncMock(return_value={"brand": "Example", "name": "Test shirt"})):
+        with patch("app.main.wb_public_prices", AsyncMock(return_value={"brand": "Example", "name": "Test shirt",
+                                                                         "regular": Decimal("3100"),
+                                                                         "discounted": Decimal("2500")})):
             link = self.request("POST", "/competitors", {"marketplace": "wildberries",
                                 "external_sku": "284553009", "change_pct": "5", "change_rub": "100"}, expected=201)
         self.assertIsNone(link["sku"])
         self.assertEqual((link["brand"], link["name"]), ("Example", "Test shirt"))
+        self.assertEqual({kind: price["price"] for kind, price in link["prices"].items()},
+                         {"regular": "3100", "discounted": "2500"})
+        self.assertIsNone(link["price_check"]["error"])
+        history = self.request("GET", f"/competitors/{link['id']}/samples")["items"]
+        self.assertEqual({sample["price_kind"] for sample in history}, {"regular", "discounted"})
         self.request("POST", "/competitors", {"marketplace": "wildberries", "external_sku": "284553009"}, expected=409)
         route = "/competitors/browser-samples"
         self.request("POST", route, {"sku": "284553009", "final_price": "2500", "brand": "Actual brand",
@@ -540,10 +548,20 @@ class MarketOpsTest(unittest.TestCase):
         self.request("POST", route, {"sku": "284553009", "final_price": "2400"}, expected=201)
         saved = self.request("GET", "/competitors")["items"][0]
         self.assertEqual((saved["brand"], saved["name"]), ("Actual brand", "Actual product"))
-        self.assertEqual(len(self.request("GET", f"/competitors/{link['id']}/samples")["items"]), 2)
+        saved_history = self.request("GET", f"/competitors/{link['id']}/samples")["items"]
+        self.assertEqual(len(saved_history), 4)
+        self.assertEqual(sum(sample["price_kind"] == "discounted" for sample in saved_history), 3)
         notices = self.request("GET", "/notifications")["items"]
         self.assertTrue(any("Actual brand" in item["text"] and "284553009" in item["text"]
                             and "2500 → 2400" in item["text"] for item in notices))
+
+    def test_standalone_competitor_is_saved_when_storefront_has_no_price(self):
+        with patch("app.main.wb_public_prices", AsyncMock(return_value={"brand": "Example", "name": "No price"})):
+            link = self.request("POST", "/competitors", {"marketplace": "wildberries",
+                                "external_sku": "284553010"}, expected=201)
+        self.assertEqual(link["prices"], {})
+        self.assertEqual(link["price_check"]["error"], "storefront_price_unavailable")
+        self.assertIn("284553010", [item["external_sku"] for item in self.request("GET", "/competitors")["items"]])
 
     def test_competitor_price_change_alert_and_history(self):
         link = self.request("POST", "/inventory/A101/competitors",

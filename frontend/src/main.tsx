@@ -331,12 +331,19 @@ function PulseView({ query }: { query: FetchState<Pulse> }) {
 }
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
+  const backdropPressed = useRef(false)
   useEffect(() => {
     const listener = (event: KeyboardEvent) => { if (event.key === 'Escape') onClose() }
     document.addEventListener('keydown', listener)
     return () => document.removeEventListener('keydown', listener)
   }, [onClose])
-  return <div className="overlay" onClick={onClose}><section className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={event => event.stopPropagation()}>
+  return <div className="overlay"
+    onPointerDown={event => { backdropPressed.current = event.target === event.currentTarget }}
+    onPointerCancel={() => { backdropPressed.current = false }}
+    onClick={event => {
+      if (event.target === event.currentTarget && backdropPressed.current) onClose()
+      backdropPressed.current = false
+    }}><section className="dialog" role="dialog" aria-modal="true" aria-label={title} onClick={event => event.stopPropagation()}>
     <div className="dialog-head"><h2>{title}</h2><button className="icon-button" onClick={onClose} aria-label="Закрыть"><X size={19} /></button></div>
     {children}
   </section></div>

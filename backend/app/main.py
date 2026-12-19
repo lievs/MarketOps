@@ -849,17 +849,31 @@ async def add_standalone_competitor(body: CompetitorInput, context=Depends(scope
     identifier = f"{body.marketplace}:{body.external_sku}"
     entry = body.model_dump(mode="json") | {"id": identifier, "sku": None, "url": competitor_url(body),
                                             "brand": None, "name": None, "prices": {}}
+    initial_samples = []
     if body.marketplace == "wildberries":
+        price_error = None
         try:
             observed = await wb_public_prices(body.external_sku)
             for key, limit in (("brand", 300), ("name", 500)):
                 value = observed.get(key)
                 if isinstance(value, str) and value.strip():
                     entry[key] = value.strip()[:limit]
-        except ProviderError:
+            observed_at = timestamp()
+            for kind in ("regular", "discounted"):
+                if (price := observed.get(kind)) is not None:
+                    sample = {"price": str(price), "price_kind": kind, "observed_at": observed_at,
+                              "source": "wb_storefront"}
+                    entry["prices"][kind] = sample
+                    initial_samples.append(sample)
+        except ProviderError as error:
             # Chrome and scheduled storefront checks can fill the missing data later.
-            pass
-    return await put(*context, "competitor", identifier, entry, subject=body.external_sku)
+            price_error = error.code
+        entry["price_check"] = {"at": timestamp(), "error": price_error or (
+            None if initial_samples else "storefront_price_unavailable")}
+    await put(*context, "competitor", identifier, entry, subject=body.external_sku)
+    for sample in initial_samples:
+        await put(*context, "price_sample", str(uuid4()), sample, subject=identifier)
+    return entry
 
 
 @cabinets.post("/inventory/{sku}/competitors", status_code=201)
