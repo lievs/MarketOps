@@ -231,8 +231,8 @@ async def telegram_request(client, token, method, params):
     response = await client.post(endpoint, headers={"Authorization": f"Bearer {relay_secret}"},
                                  json={"bot_token": token, "method": method, "params": params})
     relay_error = response.headers.get("X-MarketOps-Relay-Error")
-    if relay_error == "telegram_connection_lost":
-        raise httpx.RequestError("Telegram connection lost")
+    if relay_error in {"telegram_connection_lost", "telegram_connection_timeout", "telegram_unexpected_redirect"}:
+        raise ProviderError("telegram_relay_upstream_unavailable")
     if relay_error:
         raise ProviderError("telegram_relay_unavailable")
     return response
@@ -247,8 +247,8 @@ async def telegram(token, chat_id, message):
             if response.status_code == 429:
                 return "queued"
             return "failed" if response.status_code < 500 else "unknown"
-        except ProviderError:
-            return "queued"
+        except ProviderError as error:
+            return "unknown" if error.code == "telegram_relay_upstream_unavailable" else "queued"
         except (httpx.RequestError, ValueError):
             return "unknown"
 

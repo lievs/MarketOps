@@ -35,21 +35,26 @@ export default {
       return reject(400, 'invalid_relay_request')
     }
 
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 8000)
     try {
       const upstream = await fetch(`https://api.telegram.org/bot${body.bot_token}/${body.method}`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(body.params),
-        redirect: 'error',
-        signal: AbortSignal.timeout(8000),
+        redirect: 'manual',
+        signal: controller.signal,
       })
+      if (upstream.status >= 300 && upstream.status < 400) return reject(502, 'telegram_unexpected_redirect')
       const headers = {
         'Cache-Control': 'no-store',
         'Content-Type': upstream.headers.get('Content-Type') ?? 'application/json',
       }
       return new Response(upstream.body, { status: upstream.status, headers })
     } catch {
-      return reject(502, 'telegram_connection_lost')
+      return reject(502, controller.signal.aborted ? 'telegram_connection_timeout' : 'telegram_connection_lost')
+    } finally {
+      clearTimeout(timer)
     }
   },
 }

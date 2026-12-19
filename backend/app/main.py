@@ -920,8 +920,9 @@ async def read_telegram(token, method, **params):
             "telegram_updates_conflict": "У бота уже настроена другая обработка сообщений. Введите ID чата вручную.",
             "telegram_unavailable": "Telegram временно недоступен.",
             "telegram_relay_unavailable": "Telegram-мост недоступен. Проверьте его адрес и ключ доступа.",
+            "telegram_relay_upstream_unavailable": "Cloudflare Worker не получил ответ от Telegram.",
         }
-        temporary = error.code in {"telegram_unavailable", "telegram_relay_unavailable"}
+        temporary = error.code in {"telegram_unavailable", "telegram_relay_unavailable", "telegram_relay_upstream_unavailable"}
         raise HTTPException(503 if temporary else 422, messages[error.code]) from None
 
 
