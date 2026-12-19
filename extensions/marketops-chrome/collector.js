@@ -21,6 +21,17 @@
     return null
   }
 
+  function visibleText(scope, selectors, limit) {
+    for (const selector of selectors) {
+      for (const node of scope.querySelectorAll(selector)) {
+        if (!node.getClientRects().length || getComputedStyle(node).visibility !== 'visible') continue
+        const text = (node.textContent ?? '').replace(/\s+/g, ' ').trim()
+        if (text) return text.slice(0, limit)
+      }
+    }
+    return null
+  }
+
   function read() {
     const sku = skuFromPath(location.pathname)
     if (!sku) return null
@@ -33,7 +44,9 @@
       element => (element.querySelector('h3, [role="heading"]') ?? element).textContent)
     if (!finalPrice && !walletPrice) return null
     const regularPrice = visibleAmount(scope, '[data-testid="product-price-old"], [data-testid="product-price-original"], .price-block__old-price, del[class*="priceBlockOldPrice"]')
-    return { sku, final_price: finalPrice, wallet_price: walletPrice, regular_price: regularPrice }
+    const name = visibleText(scope, ['[data-testid="product-name"]', '.product-page__title', 'h1'], 500)
+    const brand = visibleText(scope, ['[data-testid="product-brand"]', '.product-page__brand', '.product-page__header .product-page__brand-name', '[class*="productBrandName"]'], 300)
+    return { sku, final_price: finalPrice, wallet_price: walletPrice, regular_price: regularPrice, brand, name }
   }
 
   function inspect() {
