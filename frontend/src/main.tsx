@@ -40,7 +40,8 @@ type Event = {
 }
 type CompetitorPrice = { price: string; observed_at: string; source?: string }
 type Competitor = {
-  id: string; sku: string; external_sku: string; marketplace: string; url: string
+  id: string; sku: string | null; external_sku: string; marketplace: string; url: string
+  brand?: string | null; name?: string | null
   prices: Record<string, CompetitorPrice>
   browser_prices?: Record<string, CompetitorPrice>
   price_check?: { at: string; error: string | null }
@@ -580,8 +581,7 @@ function Inventory({ root, revision, refresh, fixedWindow }: { root: string; rev
   </Panel>
 }
 
-function CompetitorForm({ root, revision, onSaved }: { root: string; revision: number; onSaved: (item: Competitor) => void }) {
-  const products = useQuery<List<Item>>(root + '/inventory', revision)
+function CompetitorForm({ root, onSaved }: { root: string; onSaved: (item: Competitor) => void }) {
   const { busy, error, run } = useAction()
   return <form className="form" onSubmit={event => {
     event.preventDefault()
@@ -590,16 +590,13 @@ function CompetitorForm({ root, revision, onSaved }: { root: string; revision: n
       const reference = String(form.get('reference')).trim()
       const sku = /^\d+$/.test(reference) ? reference : reference.split(/[?#]/)[0].match(/(?:\/catalog\/(\d+)\/detail\.aspx|\/product\/(?:.*-)?(\d+)\/?)$/)?.slice(1).find(Boolean)
       if (!sku) throw new Error('Укажите артикул или ссылку на карточку')
-      const item = await api<Competitor>(root + '/inventory/' + encodeURIComponent(String(form.get('sku'))) + '/competitors', 'POST', {
+      const item = await api<Competitor>(root + '/competitors', 'POST', {
         marketplace: form.get('marketplace'), external_sku: sku, change_pct: form.get('threshold'),
         change_rub: form.get('threshold_rub') || null,
       })
       onSaved(item)
     })
   }}>
-    <Field label="Ваш товар"><select className="field" name="sku" required defaultValue="">
-      <option value="" disabled>Выберите товар</option>{products.value?.items.map(item => <option value={item.sku} key={item.sku}>{item.name} · {item.sku}</option>)}
-    </select></Field>
     <Field label="Маркетплейс конкурента"><select className="field" name="marketplace"><option value="wildberries">Wildberries</option><option value="ozon">Ozon</option></select></Field>
     <Field label="Артикул или URL карточки"><input className="field" name="reference" required /></Field>
     <div className="form-row">
@@ -677,7 +674,7 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
       try {
         const result = await checkCompetitorsInBrowser(cabinetId, item.external_sku)
         if (result.saved) {
-          setFeedback(`Цена карточки ${item.external_sku} сохранена.`)
+          setFeedback(`Карточка ${item.external_sku}: цена и доступные сведения сохранены.`)
           refresh()
         } else {
           setFeedback(result.reasons?.blocked ? 'Конкурент добавлен. WB ограничил доступ к карточке.'
@@ -715,7 +712,7 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
     </details>}
     {feedback && <div className="finance-note" role="status">{feedback}</div>}
     {error && !selected && !removing && <div className="error" role="alert">{error}</div>}
-    <Data query={query}>{data => data.items.length ? <Table dense headers={['Карточка', 'Ваш артикул', 'Цена до скидки', 'Цена без кошелька', 'С WB Кошельком', 'Источник и статус', 'Действие']}>
+    <Data query={query}>{data => data.items.length ? <Table dense headers={['Карточка', 'Бренд', 'Название товара', 'Цена до скидки', 'Цена без кошелька', 'С WB Кошельком', 'Источник и статус', 'Действие']}>
       {data.items.map(item => {
         const priceFor = (kind: string) => {
           const browserPrice = item.browser_prices?.[kind]
@@ -733,7 +730,7 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
           : item.price_check ? 'Витрина WB · Москва' : 'Ожидает проверки'
         const observed = latest?.observed_at ?? item.price_check?.at
         return <tr key={item.id}><td><a href={item.url} target="_blank" rel="noreferrer">{item.external_sku}<ArrowUpRight size={13} /></a><small>{item.marketplace}</small></td>
-          <td>{item.sku}</td><td>{preciseMoney(priceFor('regular')?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
+          <td>{item.brand || '—'}</td><td>{item.name || 'Не получено'}</td><td>{preciseMoney(priceFor('regular')?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
           <td>{preciseMoney(walletPrice?.price)}</td>
           <td>{status}{observed && <small>{timeFormat.format(new Date(observed))}</small>}</td>
           <td>{!readOnly && <div className="toolbar">
@@ -742,9 +739,9 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
           </div>}</td>
         </tr>
       })}
-    </Table> : <Empty>Привяжите карточку конкурента к своему товару</Empty>}</Data>
+    </Table> : <Empty>Добавьте карточку конкурента по артикулу или ссылке</Empty>}</Data>
     {creating && <Dialog title="Добавить конкурента" onClose={() => setCreating(false)}>
-      <CompetitorForm root={root} revision={revision} onSaved={competitorAdded} />
+      <CompetitorForm root={root} onSaved={competitorAdded} />
     </Dialog>}
     {removing && <Dialog title="Удалить конкурента" onClose={() => setRemoving(null)}>
       <div className="form">

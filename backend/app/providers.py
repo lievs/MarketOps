@@ -206,10 +206,14 @@ async def wb_public_prices(sku):
                 raise ProviderError("storefront_product_unavailable")
             candidates = [size["price"] for size in product.get("sizes", [])
                           if isinstance(size.get("price"), dict) and int(size["price"].get("product") or 0) > 0]
+            result = {key: value.strip()[:limit] for key, limit in (("brand", 300), ("name", 500))
+                      if isinstance(value := product.get(key), str) and value.strip()}
             if not candidates:
+                if result:
+                    return result
                 raise ProviderError("storefront_price_unavailable")
             price = min(candidates, key=lambda option: int(option["product"]))
-            result = {"discounted": Decimal(int(price["product"])) / 100}
+            result["discounted"] = Decimal(int(price["product"])) / 100
             if int(price.get("basic") or 0) > 0:
                 result["regular"] = Decimal(int(price["basic"])) / 100
             return result

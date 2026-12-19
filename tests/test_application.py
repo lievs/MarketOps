@@ -527,6 +527,24 @@ class MarketOpsTest(unittest.TestCase):
         self.request("POST", "/imports", bad, expected=422)
         self.assertNotIn("NEW", [row["sku"] for row in self.request("GET", "/inventory")["items"]])
 
+    def test_standalone_competitor_metadata_and_alert(self):
+        with patch("app.main.wb_public_prices", AsyncMock(return_value={"brand": "Example", "name": "Test shirt"})):
+            link = self.request("POST", "/competitors", {"marketplace": "wildberries",
+                                "external_sku": "284553009", "change_pct": "5", "change_rub": "100"}, expected=201)
+        self.assertIsNone(link["sku"])
+        self.assertEqual((link["brand"], link["name"]), ("Example", "Test shirt"))
+        self.request("POST", "/competitors", {"marketplace": "wildberries", "external_sku": "284553009"}, expected=409)
+        route = "/competitors/browser-samples"
+        self.request("POST", route, {"sku": "284553009", "final_price": "2500", "brand": "Actual brand",
+                                      "name": "Actual product"}, expected=201)
+        self.request("POST", route, {"sku": "284553009", "final_price": "2400"}, expected=201)
+        saved = self.request("GET", "/competitors")["items"][0]
+        self.assertEqual((saved["brand"], saved["name"]), ("Actual brand", "Actual product"))
+        self.assertEqual(len(self.request("GET", f"/competitors/{link['id']}/samples")["items"]), 2)
+        notices = self.request("GET", "/notifications")["items"]
+        self.assertTrue(any("Actual brand" in item["text"] and "284553009" in item["text"]
+                            and "2500 → 2400" in item["text"] for item in notices))
+
     def test_competitor_price_change_alert_and_history(self):
         link = self.request("POST", "/inventory/A101/competitors",
                             {"marketplace": "ozon", "external_sku": "1234567", "change_pct": "10"}, expected=201)

@@ -204,6 +204,8 @@ class BrowserPriceSample(Input):
     final_price: VisiblePrice | None = None
     wallet_price: VisiblePrice | None = None
     regular_price: VisiblePrice | None = None
+    brand: Annotated[str, Field(min_length=1, max_length=300)] | None = None
+    name: Annotated[str, Field(min_length=1, max_length=500)] | None = None
 
     @model_validator(mode="after")
     def require_current_price(self):

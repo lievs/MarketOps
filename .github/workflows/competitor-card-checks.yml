@@ -1,0 +1,25 @@
+name: Competitor card checks
+on:
+  push:
+    branches: [fix/competitor-card-metadata]
+  pull_request:
+    branches: [deploy/marketops-current]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: pip install -r backend/requirements.txt
+      - run: PYTHONPATH=backend python -m unittest discover -s tests -p 'test_application.py'
+      - run: npm --prefix frontend ci
+      - run: npm --prefix frontend run build
+      - run: node --check extensions/marketops-chrome/collector.js

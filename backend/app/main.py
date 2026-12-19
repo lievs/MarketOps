@@ -811,14 +811,55 @@ async def browser_price_sample(body: BrowserPriceSample, context=Depends(scoped)
     if not rows:
         raise HTTPException(404, "Сначала добавьте эту карточку WB в конкуренты выбранного кабинета.")
     for row in rows:
+        save_competitor_metadata(row, body.model_dump())
         changes = []
         for kind, price in (("discounted", body.final_price), ("wallet", body.wallet_price), ("regular", body.regular_price)):
             if price is not None:
                 await save_price_sample(context, row, kind, price, "wb_browser", changes=changes)
         if changes:
             await enqueue(*context, f"competitor:{uuid4()}", f"{context[1].name} · Цена конкурента\n"
-                          f"Артикул {row.payload['sku']}\n" + "\n".join(changes) + f"\n{row.payload['url']}")
+                          f"{competitor_label(row.payload)}\n" + "\n".join(changes) + f"\n{row.payload['url']}")
     return {"updated": len(rows), "sku": body.sku, "observed_at": timestamp()}
+
+
+def competitor_label(entry):
+    label = " · ".join(value for value in (entry.get("brand"), entry.get("name")) if value)
+    article = f"Артикул конкурента {entry['external_sku']}"
+    return f"{label} · {article}" if label else article
+
+
+def save_competitor_metadata(row, values):
+    fields = {key: value.strip()[:limit] for key, limit in (("brand", 300), ("name", 500))
+              if isinstance(value := values.get(key), str) and value.strip()}
+    if fields:
+        row.payload = row.payload | fields
+
+
+def competitor_url(body):
+    return (f"https://www.wildberries.ru/catalog/{body.external_sku}/detail.aspx"
+            if body.marketplace == "wildberries" else f"https://www.ozon.ru/product/{body.external_sku}/")
+
+
+@cabinets.post("/competitors", status_code=201)
+async def add_standalone_competitor(body: CompetitorInput, context=Depends(scoped)):
+    # Old links and their histories keep their original keys. New cards need no own SKU.
+    if any(row.payload["marketplace"] == body.marketplace and row.payload["external_sku"] == body.external_sku
+           for row in await records(*context, "competitor")):
+        raise HTTPException(409, "Конкурент уже добавлен в этот кабинет")
+    identifier = f"{body.marketplace}:{body.external_sku}"
+    entry = body.model_dump(mode="json") | {"id": identifier, "sku": None, "url": competitor_url(body),
+                                            "brand": None, "name": None, "prices": {}}
+    if body.marketplace == "wildberries":
+        try:
+            observed = await wb_public_prices(body.external_sku)
+            for key, limit in (("brand", 300), ("name", 500)):
+                value = observed.get(key)
+                if isinstance(value, str) and value.strip():
+                    entry[key] = value.strip()[:limit]
+        except ProviderError:
+            # Chrome and scheduled storefront checks can fill the missing data later.
+            pass
+    return await put(*context, "competitor", identifier, entry, subject=body.external_sku)
 
 
 @cabinets.post("/inventory/{sku}/competitors", status_code=201)
@@ -878,7 +919,7 @@ async def save_price_sample(context, row, kind, price, source, *, changes=None):
                 changes.append(f"{label}: {delta}")
             else:
                 await enqueue(*context, f"competitor:{identifier}", f"{context[1].name} · Цена конкурента\n"
-                              f"Артикул {row.payload['sku']} · {delta}\n{row.payload['url']}")
+                              f"{competitor_label(row.payload)} · {delta}\n{row.payload['url']}")
     return sample
 
 
@@ -901,10 +942,12 @@ async def refresh_competitors(db, cabinet, *, force=False):
                 fetched[sku] = (await wb_public_prices(sku), None)
             except ProviderError as error:
                 fetched[sku] = ({}, error.code)
-        prices, error = fetched[sku]
+        observed, error = fetched[sku]
+        save_competitor_metadata(row, observed)
+        prices = {kind: value for kind, value in observed.items() if kind in ("regular", "discounted")}
         for kind, value in prices.items():
             await save_price_sample((db, cabinet), row, kind, value, "wb_storefront")
-        row.payload = row.payload | {"price_check": {"at": timestamp(), "error": error}}
+        row.payload = row.payload | {"price_check": {"at": timestamp(), "error": error or (None if prices else "storefront_price_unavailable")}}
         updated += bool(prices)
         attempted += 1
     return {"attempted": attempted, "updated": updated}
