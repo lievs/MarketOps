@@ -810,8 +810,19 @@ async def browser_price_sample(body: BrowserPriceSample, context=Depends(scoped)
             and row.payload["external_sku"] == body.sku]
     if not rows:
         raise HTTPException(404, "Сначала добавьте эту карточку WB в конкуренты выбранного кабинета.")
+    metadata = body.model_dump()
+    # Older extension builds sent prices without the product metadata. Fill the
+    # missing fields from the same public WB card endpoint used on creation.
+    if not all(rows[0].payload.get(field) for field in ("brand", "name")):
+        try:
+            storefront = await wb_public_prices(body.sku)
+        except ProviderError:
+            storefront = {}
+        for field in ("brand", "name"):
+            if not metadata.get(field) and storefront.get(field):
+                metadata[field] = storefront[field]
     for row in rows:
-        save_competitor_metadata(row, body.model_dump())
+        save_competitor_metadata(row, metadata)
         changes = []
         for kind, price in (("discounted", body.final_price), ("wallet", body.wallet_price), ("regular", body.regular_price)):
             if price is not None:
