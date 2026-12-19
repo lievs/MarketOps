@@ -25,6 +25,7 @@ FIELDS = {
     "needed": "Нужно довезти на WB", "ship": "К отгрузке сейчас", "produce": "Нужно произвести",
 }
 TOTALS = ("stock", "in_transit", "needed", "ship", "produce")
+TARGET_COLUMN = "Нужно на WB на горизонт"
 CATALOG_FIELDS = ("Кабинет", "Артикул продавца", "Баркод", "Предмет", "Ключ товара")
 
 
@@ -162,37 +163,63 @@ def quantity(value):
         return Decimal(0)
 
 
+def item_risk(cells, fields):
+    status = cells[fields["status"]].casefold()
+    if quantity(cells[fields["needed"]]) > 0 or "не хватает" in status or "дефицит" in status:
+        return "shortage"
+    if "избыток" in status or "излиш" in status:
+        return "excess"
+    target_index = fields.get("target")
+    if target_index is not None:
+        try:
+            target = Decimal(re.sub(r"\s", "", cells[target_index]).replace(",", "."))
+        except InvalidOperation:
+            return None
+        available = quantity(cells[fields["stock"]]) + quantity(cells[fields["in_transit"]])
+        if target.is_finite() and target >= 0 and available > target:
+            return "excess"
+    return None
+
+
 def group_items(items, fields, group):
     grouped = {}
     for item in items:
         label = group(item)
-        entry = grouped.setdefault(label, {"label": label, "count": 0, "totals": dict.fromkeys(TOTALS, Decimal(0))})
+        entry = grouped.setdefault(label, {"label": label, "count": 0, "totals": dict.fromkeys(TOTALS, Decimal(0)),
+                                           "risks": {"shortage": 0, "excess": 0}})
         entry["count"] += 1
+        if risk := item_risk(item["cells"], fields):
+            entry["risks"][risk] += 1
         for key in TOTALS:
             entry["totals"][key] += quantity(item["cells"][fields[key]])
     return sorted(grouped.values(), key=lambda group: (group["label"] == "Без категории", group["label"].casefold()))
 
 
-async def summary_view(db, cabinet, *, query="", account="", status="", category=None, article=None, page=1):
+async def summary_view(db, cabinet, *, query="", account="", status="", category=None, article=None, page=1,
+                       column_filters=None):
     settings = await get(db, cabinet, "settings", KEY)
     cached = await get(db, cabinet, SNAPSHOT, KEY)
     result = {key: settings.payload.get(key) if settings else None for key in ("url", "synced_at", "last_attempt_at", "error")}
     result["configured"] = settings is not None
     if cached is None:
-        return result | {"categories": [], "accounts": [], "statuses": [], "total": 0, "horizon": ""}
+        return result | {"categories": [], "accounts": [], "statuses": [], "columns": [], "fields": {}, "total": 0, "horizon": ""}
     snapshot = cached.payload
-    fields = snapshot["fields"]
+    fields = dict(snapshot["fields"])
+    if TARGET_COLUMN in snapshot["columns"]:
+        fields["target"] = snapshot["columns"].index(TARGET_COLUMN)
     rows = snapshot["rows"]
     needle = query.casefold().strip()
     filtered = [item for item in rows if (not account or item["cells"][fields["cabinet"]] == account)
                 and (not status or item["cells"][fields["status"]] == status)
+                and all(column < len(item["cells"]) and term in item["cells"][column].casefold()
+                        for column, term in (column_filters or {}).items())
                 and (not needle or any(needle in item["cells"][fields[key]].casefold() for key in ("article", "name", "barcode")))]
     if category is None:
         options = {key: sorted({row["cells"][fields[key]] for row in rows if row["cells"][fields[key]]})
                    for key in ("cabinet", "status")}
         return result | {"categories": group_items(filtered, fields, lambda item: item["category"]),
                          "accounts": options["cabinet"], "statuses": options["status"], "total": len(filtered),
-                         "horizon": snapshot["horizon"]}
+                         "horizon": snapshot["horizon"], "columns": snapshot["columns"], "fields": fields}
     filtered = [item for item in filtered if item["category"] == category]
     article_of = lambda item: item["cells"][fields["article"]] or "Без артикула"
     if article is None:
@@ -201,5 +228,8 @@ async def summary_view(db, cabinet, *, query="", account="", status="", category
     else:
         items = [item for item in filtered if article_of(item) == article]
         size = 50
-    return {"items": items[(page - 1) * size:page * size], "total": len(items),
+    visible = items[(page - 1) * size:page * size]
+    if article is not None:
+        visible = [item | {"risk": item_risk(item["cells"], fields)} for item in visible]
+    return {"items": visible, "total": len(items),
             "page_size": size, "columns": snapshot["columns"], "fields": fields}

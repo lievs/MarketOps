@@ -1171,64 +1171,113 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
   </Panel>
 }
 
-type SheetGroup = { label: string; count: number; totals: Record<string, number> }
-type SheetSummaryData = {
+type SheetRisk = 'shortage' | 'excess'
+type SheetGroup = { label: string; count: number; totals: Record<string, number>; risks: Record<SheetRisk, number> }
+type SheetSchema = { columns: string[]; fields: Record<string, number> }
+type SheetSummaryData = SheetSchema & {
   configured: boolean; url: string | null; synced_at: string | null; error: string | null
   categories: SheetGroup[]; accounts: string[]; statuses: string[]; total: number; horizon: string
 }
-type SheetPage<T> = { items: T[]; total: number; page_size: number; columns: string[] }
-type SheetRow = { cells: string[] }
+type SheetPage<T> = { items: T[]; total: number; page_size: number }
+type SheetRow = { cells: string[]; risk: SheetRisk | null }
 
-function SheetGroupTotals({ group }: { group: SheetGroup }) {
-  return <span className="muted sheet-totals">
-    <span>{intFormat.format(group.count)} поз.</span>
-    <span>На WB {number(group.totals.stock)}</span>
-    <span>В пути {number(group.totals.in_transit)}</span>
-    <span>Довезти {number(group.totals.needed)}</span>
-    <span>Отгрузить {number(group.totals.ship)}</span>
-    <span>Произвести {number(group.totals.produce)}</span>
-  </span>
+const supplyTotals = ['stock', 'in_transit', 'needed', 'ship', 'produce']
+const supplyRiskNames = { shortage: 'Нехватка', excess: 'Излишек' } as const
+
+function sheetHeaderLines(label: string) {
+  const words = label.trim().split(/\s+/)
+  if (label.length <= 12 || words.length < 2) return [label]
+  if (words.length === 2) return words
+  let best = [words[0], words[1], words.slice(2).join(' ')]
+  let width = Math.max(...best.map(line => line.length))
+  for (let first = 1; first < words.length - 1; first++) {
+    for (let second = first + 1; second < words.length; second++) {
+      const candidate = [words.slice(0, first), words.slice(first, second), words.slice(second)].map(part => part.join(' '))
+      const longest = Math.max(...candidate.map(line => line.length))
+      if (longest < width) {
+        best = candidate
+        width = longest
+      }
+    }
+  }
+  return best
 }
 
-function SheetPagination({ page, total, size, change }: { page: number; total: number; size: number; change: (page: number) => void }) {
-  return total > size && <div className="finance-pagination">
+function SheetGroupRow({ group, schema, open, toggle, article = false }: {
+  group: SheetGroup; schema: SheetSchema; open: boolean; toggle: () => void; article?: boolean
+}) {
+  const totals = new Map(supplyTotals.map(key => [schema.fields[key], group.totals[key]]))
+  const labelSpan = Math.min(5, ...totals.keys())
+  return <tr className={article ? 'sheet-article-row' : 'sheet-category-row'}>
+    <th scope="row" colSpan={labelSpan}>
+      <button className="sheet-toggle" aria-expanded={open} onClick={toggle}>
+        <ChevronDown size={14} aria-hidden="true" />{group.label}
+      </button>
+      <span className="muted sheet-count">{intFormat.format(group.count)} поз.</span>
+      {(Object.keys(supplyRiskNames) as SheetRisk[]).map(risk => group.risks[risk] > 0 &&
+        <span key={risk} className={'sheet-risk sheet-risk-' + risk}>{supplyRiskNames[risk]} {intFormat.format(group.risks[risk])}</span>)}
+    </th>
+    {schema.columns.slice(labelSpan).map((_, index) =>
+      <td key={index}>{totals.has(index + labelSpan) ? number(totals.get(index + labelSpan)) : ''}</td>)}
+  </tr>
+}
+
+function SheetPagination({ page, total, size, change, columns }: {
+  page: number; total: number; size: number; change: (page: number) => void; columns: number
+}) {
+  return total > size && <tr><td colSpan={columns}><div className="sheet-pagination finance-pagination">
     <button className="button small" disabled={page === 1} onClick={() => change(page - 1)}>Назад</button>
     <span>{page} / {Math.ceil(total / size)}</span>
     <button className="button small" disabled={page * size >= total} onClick={() => change(page + 1)}>Далее</button>
-  </div>
+  </div></td></tr>
 }
 
-function SheetArticle({ group, path, revision }: { group: SheetGroup; path: string; revision: number }) {
+function SheetRequestRow({ query, columns }: { query: { error: string; loading: boolean; value: unknown }; columns: number }) {
+  if (query.error) return <tr><td colSpan={columns} role="alert">{query.error}</td></tr>
+  if (query.loading && !query.value) return <tr><td colSpan={columns} role="status">Загрузка…</td></tr>
+  return null
+}
+
+function SheetArticle({ group, path, schema, revision }: { group: SheetGroup; path: string; schema: SheetSchema; revision: number }) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const query = useQuery<SheetPage<SheetRow>>(open ? path + '&' + new URLSearchParams({ article: group.label, page: String(page) }) : null, revision)
-  return <details className="finance-group sheet-article" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{group.label} <SheetGroupTotals group={group} /></summary>
-    <Data query={query}>{data => <>
-      <Table dense headers={data.columns}>
-        {data.items.map((row, index) => <tr key={index}>
-          {row.cells.map((value, column) => <td key={column}>{value || '—'}</td>)}
-        </tr>)}
-      </Table>
-      <SheetPagination page={page} total={data.total} size={data.page_size} change={setPage} />
-    </>}</Data>
-  </details>
+  return <>
+    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} article />
+    {open && <SheetRequestRow query={query} columns={schema.columns.length} />}
+    {open && query.value && <>
+      {query.value.items.map((row, index) => <tr key={index} className={row.risk ? 'sheet-data-risk-' + row.risk : undefined}>
+        {schema.columns.map((_, column) => {
+          const value = row.cells[column] || '—'
+          return <td key={column} title={value}>
+            <span className="sheet-cell">{value}</span>
+            {column === schema.fields.status && row.risk &&
+              <span className={'sheet-risk sheet-risk-' + row.risk}>{supplyRiskNames[row.risk]}</span>}
+          </td>
+        })}
+      </tr>)}
+      <SheetPagination page={page} total={query.value.total} size={query.value.page_size} change={setPage} columns={schema.columns.length} />
+    </>}
+  </>
 }
 
-function SheetCategory({ group, route, filters, revision }: { group: SheetGroup; route: string; filters: URLSearchParams; revision: number }) {
+function SheetCategory({ group, route, filters, schema, revision }: {
+  group: SheetGroup; route: string; filters: URLSearchParams; schema: SheetSchema; revision: number
+}) {
   const [open, setOpen] = useState(false)
   const [page, setPage] = useState(1)
   const params = new URLSearchParams(filters)
   params.set('category', group.label)
   const path = route + '?' + params
   const query = useQuery<SheetPage<SheetGroup>>(open ? path + '&page=' + page : null, revision)
-  return <details className="finance-group" onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>{group.label} <SheetGroupTotals group={group} /></summary>
-    <Data query={query}>{data => <>
-      {data.items.map(item => <SheetArticle key={item.label} group={item} path={path} revision={revision} />)}
-      <SheetPagination page={page} total={data.total} size={data.page_size} change={setPage} />
-    </>}</Data>
-  </details>
+  return <>
+    <SheetGroupRow group={group} schema={schema} open={open} toggle={() => setOpen(!open)} />
+    {open && <SheetRequestRow query={query} columns={schema.columns.length} />}
+    {open && query.value && <>
+      {query.value.items.map(item => <SheetArticle key={item.label} group={item} path={path} schema={schema} revision={revision} />)}
+      <SheetPagination page={page} total={query.value.total} size={query.value.page_size} change={setPage} columns={schema.columns.length} />
+    </>}
+  </>
 }
 
 function SheetSummary({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
@@ -1236,11 +1285,32 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
   const [search, setSearch] = useState('')
   const [account, setAccount] = useState('')
   const [status, setStatus] = useState('')
+  const [showColumnFilters, setShowColumnFilters] = useState(false)
+  const [columnDraft, setColumnDraft] = useState<Record<number, string>>({})
+  const [columnFilters, setColumnFilters] = useState<Record<number, string>>({})
+  const [poll, setPoll] = useState(0)
   const route = root + '/sheet-summary'
   const filters = new URLSearchParams({ query: search, account, status })
-  const report = useQuery<SheetSummaryData>(route + '?' + filters, revision)
+  for (const [column, value] of Object.entries(columnFilters)) {
+    if (value.trim()) filters.append('column_filter', column + ':' + value.trim())
+  }
+  const report = useQuery<SheetSummaryData>(route + '?' + filters, revision + poll)
   const { busy, error, run } = useAction()
   const data = report.value
+  const configured = data?.configured
+  useEffect(() => {
+    if (!configured) return
+    function refreshVisible() {
+      if (document.visibilityState === 'visible') setPoll(value => value + 1)
+    }
+    const timer = window.setInterval(refreshVisible, 60_000)
+    document.addEventListener('visibilitychange', refreshVisible)
+    return () => {
+      window.clearInterval(timer)
+      document.removeEventListener('visibilitychange', refreshVisible)
+    }
+  }, [configured])
+  const rowsRevision = revision + (data?.synced_at ? new Date(data.synced_at).getTime() : 0)
   return <Panel title="Свод поставок WB"
     detail={data?.synced_at ? `Данные из Google Sheets · ${timeFormat.format(new Date(data.synced_at))}` : undefined}
     action={!readOnly && data?.configured && <button className="button" disabled={busy} onClick={() => void run(async () => {
@@ -1276,10 +1346,38 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
         <select className="field" aria-label="Статус поставки" value={status} onChange={event => setStatus(event.target.value)}>
           <option value="">Все статусы</option>{value.statuses.map(name => <option key={name}>{name}</option>)}
         </select>
+        <button type="button" className="button small" aria-expanded={showColumnFilters}
+          onClick={() => setShowColumnFilters(!showColumnFilters)}>Фильтры по столбцам</button>
+        {showColumnFilters && <>
+          <button type="button" className="button small" onClick={() => setColumnFilters(columnDraft)}>Применить фильтры</button>
+          <button type="button" className="button small" onClick={() => { setColumnDraft({}); setColumnFilters({}) }}>Сбросить фильтры</button>
+        </>}
       </form>
-      <p className="finance-note">{intFormat.format(value.total)} позиций{value.horizon && ` · ${value.horizon}`}</p>
-      {value.categories.length ? value.categories.map(group => <SheetCategory key={group.label + '?' + filters}
-        group={group} route={route} filters={filters} revision={revision} />) : <Empty>По выбранным условиям позиций нет</Empty>}
+      <div className="finance-note sheet-caption">
+        <span>{intFormat.format(value.total)} позиций{value.horizon && ` · ${value.horizon}`}</span>
+        <span className="sheet-risk sheet-risk-shortage">Нехватка</span>
+        <span className="sheet-risk sheet-risk-excess">Излишек</span>
+      </div>
+      {value.columns.length ? <div className="table-wrap supply-table-wrap" role="region" aria-label="Свод поставок" tabIndex={0}>
+        <table className="dense-table supply-table">
+          <thead>
+            <tr>{value.columns.map((label, index) => <th scope="col" key={index} title={label}>
+              {sheetHeaderLines(label).map((line, position) => <span key={position}>{line}</span>)}
+            </th>)}</tr>
+            {showColumnFilters && <tr className="sheet-column-filters">
+              {value.columns.map((label, index) => <td key={index}><input className="field" type="search" maxLength={120}
+                aria-label={`Фильтр: ${label}`} placeholder="Фильтр" value={columnDraft[index] ?? ''}
+                onChange={event => setColumnDraft(previous => ({ ...previous, [index]: event.target.value }))}
+                onKeyDown={event => { if (event.key === 'Enter') setColumnFilters(columnDraft) }} /></td>)}
+            </tr>}
+          </thead>
+          <tbody>
+            {value.categories.length ? value.categories.map(group => <SheetCategory key={group.label + '?' + filters}
+              group={group} route={route} filters={filters} schema={value} revision={rowsRevision} />)
+              : <tr><td colSpan={value.columns.length}>По выбранным условиям позиций нет</td></tr>}
+          </tbody>
+        </table>
+      </div> : <Empty>По выбранным условиям позиций нет</Empty>}
     </> : <Empty>Таблица ещё не подключена к кабинету</Empty>}</Data>
   </Panel>
 }
@@ -1726,7 +1824,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           <button className="icon-button" aria-label="Выйти" onClick={() => void actions.run(async () => { await api('/auth/logout', 'POST', {}); onLogout() })}><LogOut size={16} /></button>
         </div>
       </header>
-      <main className="content">
+      <main className={page === 'supply' ? 'content content-wide' : 'content'}>
         <div className="page-head">
           <div><div className="context">{cabinet?.demo && <span className="demo-label">Демо</span>}{cabinet && <span>{cabinet.name} <span className="mini-separator">·</span> {skipMarketNames[cabinet.marketplace]}</span>}</div>
             <h1>{title[page]}</h1>

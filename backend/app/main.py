@@ -451,9 +451,17 @@ async def sync(context=Depends(scoped)):
 async def sheet_summary(query: str = Query("", max_length=150), account: str = Query("", max_length=150),
                         status: str = Query("", max_length=150), category: str | None = Query(None, max_length=150),
                         article: str | None = Query(None, max_length=150), page: int = Query(1, ge=1, le=10_000),
+                        column_filter: list[str] | None = Query(None, max_length=50),
                         context=Depends(scoped)):
+    filters = {}
+    for value in column_filter or ():
+        column, separator, term = value.partition(":")
+        if not separator or not column.isascii() or not column.isdecimal() or len(column) > 3 or len(term) > 120:
+            raise HTTPException(422, "Неверный фильтр столбца.")
+        if term.strip():
+            filters[int(column)] = term.strip().casefold()
     return await summary_view(*context, query=query, account=account, status=status,
-                              category=category, article=article, page=page)
+                              category=category, article=article, page=page, column_filters=filters)
 
 
 @cabinets.put("/sheet-summary")
