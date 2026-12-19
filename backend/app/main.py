@@ -27,13 +27,14 @@ from .finance_load import ACTIVE as LOAD_ACTIVE, KIND as FINANCE_LOAD, MIN_INTER
 from .finance_operations import OPERATION, finance_scope, operation_filters, operation_groups, operation_row, operations_xlsx
 from .ingest import audit, ingest
 from .models import (Account, AccountName, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
-                     NotificationPreferences, PriceSample, Rule, TelegramDiscovery, TelegramInput)
+                     NotificationPreferences, PriceSample, Rule, SheetSummaryInput, TelegramDiscovery, TelegramInput)
 from .notification_content import (EVENTS, METRICS, delivery_status, digest_text, enabled,
                                    event_for_key, notification_deliveries, preferences, telegram_recipients)
 from .providers import PROVIDERS, ProviderError, telegram, telegram_read, wb_public_prices
 from .reconciliation import ACT_KIND, MAX_BYTES as MAX_ACT_BYTES, extract_act, reconcile_act, save_act
 from .security import (COOKIE, check_csrf, current_user, decrypt, encrypt, login,
                        new_user, password_hash, session_cookies, token_hash)
+from .sheet_summary import SheetError, source_from_url, summary_view, sync_summary
 from .store import get, put, records
 from .wb_data import STREAMS as WB_STREAMS, fetch_balance, stream_statuses, sync_wb_data
 
@@ -202,6 +203,7 @@ async def scheduler():
                             await sync_cabinet(db, cabinet)
                         if not cabinet.demo:
                             await refresh_competitors(db, cabinet)
+                            await sync_summary(db, cabinet)
                         await automation(db, cabinet)
                     for _ in range(10):
                         if not await deliver(cabinet_id):
@@ -441,7 +443,35 @@ async def sync(context=Depends(scoped)):
     db, cabinet = context
     await put(db, cabinet, "settings", "last_attempt", {"at": timestamp()})
     await sync_cabinet(db, cabinet)
+    await sync_summary(db, cabinet, manual=True)
     return {"cabinet": cabinet_view(cabinet), "automation": await automation(db, cabinet)}
+
+
+@cabinets.get("/sheet-summary")
+async def sheet_summary(query: str = Query("", max_length=150), account: str = Query("", max_length=150),
+                        status: str = Query("", max_length=150), category: str | None = Query(None, max_length=150),
+                        article: str | None = Query(None, max_length=150), page: int = Query(1, ge=1, le=10_000),
+                        context=Depends(scoped)):
+    return await summary_view(*context, query=query, account=account, status=status,
+                              category=category, article=article, page=page)
+
+
+@cabinets.put("/sheet-summary")
+async def connect_sheet_summary(body: SheetSummaryInput, context=Depends(owner_scope)):
+    try:
+        source = source_from_url(body.url)
+        result = await sync_summary(*context, source=source, manual=True)
+    except ValueError as error:
+        raise HTTPException(422, str(error) if isinstance(error, SheetError) else "Неверная ссылка Google Sheets.") from None
+    return {"synced_at": result["synced_at"]}
+
+
+@cabinets.post("/sheet-summary/sync")
+async def refresh_sheet_summary(context=Depends(owner_scope)):
+    result = await sync_summary(*context, manual=True)
+    if not result:
+        raise HTTPException(409, "Сначала подключите таблицу Google Sheets.")
+    return {"synced_at": result.get("synced_at"), "error": result.get("error")}
 
 
 @cabinets.post("/imports")

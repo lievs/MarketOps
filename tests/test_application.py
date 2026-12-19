@@ -51,6 +51,39 @@ class MarketOpsTest(unittest.TestCase):
         for endpoint in ("/reports/pulse/series", "/reports/abc", "/reports/pnl", "/inventory"):
             self.assertTrue(self.request("GET", endpoint)["items"])
 
+    def test_sheet_summary_groups_categories_and_articles_and_keeps_last_success(self):
+        from app.sheet_summary import FIELDS, SheetError, parse_summary
+
+        headings = list(FIELDS.values())
+        report = [
+            ["Горизонт: 30 дн."], [], headings,
+            ["WB", "ART-1", "Рубашка", "101", "wb|123|M", "Хватает", "5", "3", "0", "0", "0"],
+            ["WB", "ART-1", "Рубашка", "102", "wb|123|L", "Хватает", "2", "3", "0", "0", "0"],
+            ["WB", "ART-2", "Брюки", "103", "wb|124|M", "Нет продаж", "9", "0", "0", "0", "0"],
+        ]
+        catalog = [
+            ["Кабинет", "Артикул продавца", "Баркод", "Предмет", "Ключ товара"],
+            ["WB", "ART-1", "101", "Рубашки", "wb|123|M"],
+            ["WB", "ART-1", "102", "Рубашки", "wb|123|L"],
+            ["WB", "ART-2", "103", "Брюки", "wb|124|M"],
+        ]
+        self.assertFalse(self.request("GET", "/sheet-summary")["configured"])
+        source = "https://docs.google.com/spreadsheets/d/example-spreadsheet-id/edit?gid=477161983#gid=477161983"
+        with patch("app.sheet_summary.fetch_summary", AsyncMock(return_value=parse_summary(report, catalog))):
+            self.request("PUT", "/sheet-summary", {"url": source})
+        groups = self.request("GET", "/sheet-summary")
+        self.assertEqual(groups["total"], 3)
+        self.assertEqual(groups["horizon"], "Горизонт: 30 дн.")
+        shirts = next(group for group in groups["categories"] if group["label"] == "Рубашки")
+        self.assertEqual(shirts["totals"]["stock"], 7)
+        articles = self.client.get(self.root + "/sheet-summary", params={"category": "Рубашки"}).json()
+        self.assertEqual((articles["items"][0]["label"], articles["items"][0]["count"]), ("ART-1", 2))
+        variants = self.client.get(self.root + "/sheet-summary", params={"category": "Рубашки", "article": "ART-1"}).json()
+        self.assertEqual([row["cells"][3] for row in variants["items"]], ["101", "102"])
+        with patch("app.sheet_summary.fetch_summary", AsyncMock(side_effect=SheetError("Ошибка Google"))):
+            self.assertEqual(self.request("POST", "/sheet-summary/sync", {})["error"], "Ошибка Google")
+        self.assertEqual(self.request("GET", "/sheet-summary")["total"], 3)
+
     def test_advertising_report_prefers_daily_metrics_over_hourly(self):
         path = "/reports/advertising?days=3"
         initial = self.request("GET", path)

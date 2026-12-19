@@ -23,6 +23,10 @@ class Account(AccountName):
     password: Annotated[str, Field(min_length=10, max_length=200)]
 
 
+class SheetSummaryInput(Input):
+    url: Annotated[str, Field(min_length=20, max_length=600)]
+
+
 class CabinetInput(Input):
     name: Label
     marketplace: Literal["wildberries", "ozon"]

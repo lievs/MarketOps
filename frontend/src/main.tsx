@@ -57,7 +57,7 @@ type AdvertisingReport = List<Point> & {
   totals: Record<string, string | null>
   campaigns: Record<string, Record<string, string | null>>
 }
-type Page = 'overview' | 'pulse' | 'campaigns' | 'inventory' | 'competitors' | 'abc' | 'pnl' | 'finance' | 'audit' | 'notifications' | 'settings'
+type Page = 'overview' | 'pulse' | 'campaigns' | 'inventory' | 'competitors' | 'abc' | 'pnl' | 'finance' | 'supply' | 'audit' | 'notifications' | 'settings'
 type Modal = 'cabinet' | 'rule' | 'competitor' | null
 type FetchState<T> = { value: T | null; error: string; loading: boolean }
 
@@ -72,6 +72,7 @@ const navigation = [
   { label: 'Управление', links: [
     { id: 'campaigns', label: 'Реклама', icon: Crosshair },
     { id: 'inventory', label: 'Остатки', icon: Boxes },
+    { id: 'supply', label: 'Свод поставок', icon: ClipboardList },
     { id: 'competitors', label: 'Конкуренты', icon: PackageSearch },
     { id: 'audit', label: 'Журнал действий', icon: ClipboardList },
   ] },
@@ -83,7 +84,7 @@ const navigation = [
 
 const title: Record<Page, string> = {
   overview: 'Обзор кабинета', pulse: 'Рука на пульсе', campaigns: 'Реклама', inventory: 'Остатки',
-  competitors: 'Конкуренты', abc: 'ABC-анализ', pnl: 'Отчёт P&L', finance: 'Финансовые операции', audit: 'Журнал действий',
+  competitors: 'Конкуренты', abc: 'ABC-анализ', pnl: 'Отчёт P&L', finance: 'Финансовые операции', supply: 'Свод поставок', audit: 'Журнал действий',
   notifications: 'Уведомления', settings: 'Настройки кабинета',
 }
 
@@ -1170,6 +1171,119 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
   </Panel>
 }
 
+type SheetGroup = { label: string; count: number; totals: Record<string, number> }
+type SheetSummaryData = {
+  configured: boolean; url: string | null; synced_at: string | null; error: string | null
+  categories: SheetGroup[]; accounts: string[]; statuses: string[]; total: number; horizon: string
+}
+type SheetPage<T> = { items: T[]; total: number; page_size: number; columns: string[] }
+type SheetRow = { cells: string[] }
+
+function SheetGroupTotals({ group }: { group: SheetGroup }) {
+  return <span className="muted sheet-totals">
+    <span>{intFormat.format(group.count)} поз.</span>
+    <span>На WB {number(group.totals.stock)}</span>
+    <span>В пути {number(group.totals.in_transit)}</span>
+    <span>Довезти {number(group.totals.needed)}</span>
+    <span>Отгрузить {number(group.totals.ship)}</span>
+    <span>Произвести {number(group.totals.produce)}</span>
+  </span>
+}
+
+function SheetPagination({ page, total, size, change }: { page: number; total: number; size: number; change: (page: number) => void }) {
+  return total > size && <div className="finance-pagination">
+    <button className="button small" disabled={page === 1} onClick={() => change(page - 1)}>Назад</button>
+    <span>{page} / {Math.ceil(total / size)}</span>
+    <button className="button small" disabled={page * size >= total} onClick={() => change(page + 1)}>Далее</button>
+  </div>
+}
+
+function SheetArticle({ group, path, revision }: { group: SheetGroup; path: string; revision: number }) {
+  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const query = useQuery<SheetPage<SheetRow>>(open ? path + '&' + new URLSearchParams({ article: group.label, page: String(page) }) : null, revision)
+  return <details className="finance-group sheet-article" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{group.label} <SheetGroupTotals group={group} /></summary>
+    <Data query={query}>{data => <>
+      <Table dense headers={data.columns}>
+        {data.items.map((row, index) => <tr key={index}>
+          {row.cells.map((value, column) => <td key={column}>{value || '—'}</td>)}
+        </tr>)}
+      </Table>
+      <SheetPagination page={page} total={data.total} size={data.page_size} change={setPage} />
+    </>}</Data>
+  </details>
+}
+
+function SheetCategory({ group, route, filters, revision }: { group: SheetGroup; route: string; filters: URLSearchParams; revision: number }) {
+  const [open, setOpen] = useState(false)
+  const [page, setPage] = useState(1)
+  const params = new URLSearchParams(filters)
+  params.set('category', group.label)
+  const path = route + '?' + params
+  const query = useQuery<SheetPage<SheetGroup>>(open ? path + '&page=' + page : null, revision)
+  return <details className="finance-group" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{group.label} <SheetGroupTotals group={group} /></summary>
+    <Data query={query}>{data => <>
+      {data.items.map(item => <SheetArticle key={item.label} group={item} path={path} revision={revision} />)}
+      <SheetPagination page={page} total={data.total} size={data.page_size} change={setPage} />
+    </>}</Data>
+  </details>
+}
+
+function SheetSummary({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
+  const readOnly = useContext(CabinetReadOnly)
+  const [search, setSearch] = useState('')
+  const [account, setAccount] = useState('')
+  const [status, setStatus] = useState('')
+  const route = root + '/sheet-summary'
+  const filters = new URLSearchParams({ query: search, account, status })
+  const report = useQuery<SheetSummaryData>(route + '?' + filters, revision)
+  const { busy, error, run } = useAction()
+  const data = report.value
+  return <Panel title="Свод поставок WB"
+    detail={data?.synced_at ? `Данные из Google Sheets · ${timeFormat.format(new Date(data.synced_at))}` : undefined}
+    action={!readOnly && data?.configured && <button className="button" disabled={busy} onClick={() => void run(async () => {
+      const result = await api<{ error: string | null }>(route + '/sync', 'POST', {})
+      refresh()
+      if (result.error) throw new Error(result.error)
+    })}><RefreshCw size={16} /> Синхронизировать таблицу</button>}>
+    {!readOnly && data && <details className="finance-note" open={!data.configured || undefined}>
+      <summary>{data.configured ? 'Источник Google Sheets' : 'Подключить Google Sheets'}</summary>
+      <form className="toolbar sheet-source" onSubmit={event => {
+        event.preventDefault()
+        const url = String(new FormData(event.currentTarget).get('url') ?? '').trim()
+        void run(async () => {
+          await api(route, 'PUT', { url })
+          refresh()
+        })
+      }}>
+        <Field label="Ссылка на вкладку «Свод»"><input key={data.url} name="url" className="field" type="url" required defaultValue={data.url ?? ''} /></Field>
+        <button className="button primary" disabled={busy}>{data.configured ? 'Обновить источник' : 'Подключить'}</button>
+      </form>
+    </details>}
+    {(error || data?.error) && <div className="error" role="alert">{error || data?.error}</div>}
+    <Data query={report}>{value => value.configured ? <>
+      <form className="toolbar finance-note" onSubmit={event => {
+        event.preventDefault()
+        setSearch(String(new FormData(event.currentTarget).get('search') ?? '').trim())
+      }}>
+        <input name="search" className="field" type="search" aria-label="Поиск по своду" placeholder="Артикул, баркод или товар" />
+        <button className="button small">Найти</button>
+        <select className="field" aria-label="Кабинет в таблице" value={account} onChange={event => setAccount(event.target.value)}>
+          <option value="">Все кабинеты таблицы</option>{value.accounts.map(name => <option key={name}>{name}</option>)}
+        </select>
+        <select className="field" aria-label="Статус поставки" value={status} onChange={event => setStatus(event.target.value)}>
+          <option value="">Все статусы</option>{value.statuses.map(name => <option key={name}>{name}</option>)}
+        </select>
+      </form>
+      <p className="finance-note">{intFormat.format(value.total)} позиций{value.horizon && ` · ${value.horizon}`}</p>
+      {value.categories.length ? value.categories.map(group => <SheetCategory key={group.label + '?' + filters}
+        group={group} route={route} filters={filters} revision={revision} />) : <Empty>По выбранным условиям позиций нет</Empty>}
+    </> : <Empty>Таблица ещё не подключена к кабинету</Empty>}</Data>
+  </Panel>
+}
+
 function Audit({ root, revision }: { root: string; revision: number }) {
   const [source, setSource] = useState('')
   const [cursor, setCursor] = useState<string | null>(null)
@@ -1652,6 +1766,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           {page === 'campaigns' && <Advertising root={root} cabinet={cabinet} revision={revision} refresh={refresh}
             statistics={adStatistics} onCreate={() => setModal('rule')} />}
           {page === 'inventory' && <Inventory root={root} revision={revision} refresh={refresh} fixedWindow={!cabinet.demo && cabinet.marketplace === 'wildberries'} />}
+          {page === 'supply' && <SheetSummary root={root} revision={revision} refresh={refresh} />}
           {page === 'competitors' && <Competitors root={root} cabinetId={cabinet.id} revision={revision} refresh={refresh} onCreate={() => setModal('competitor')} />}
           {page === 'abc' && <Abc root={root} revision={revision} />}
           {page === 'pnl' && <Pnl root={root} timezone={cabinet.timezone} revision={revision} />}
