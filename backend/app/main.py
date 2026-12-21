@@ -54,7 +54,7 @@ def cabinet_view(cabinet, user_id=None):
         "timezone": cabinet.timezone, "status": cabinet.status, "last_sync_at": cabinet.last_sync_at,
         "sync_error": cabinet.sync_error, "currency": "RUB", "ads_sync_interval_minutes": cabinet.interval,
         "digest_time": cabinet.digest_time,
-        "access_role": "owner" if user_id is None or cabinet.owner_id == user_id else "viewer",
+        "access_role": "owner" if user_id is None or cabinet.owner_id == user_id else "member",
         "streams": ["demo"] if cabinet.demo else (
             ["advertising", "bids", *WB_STREAMS, "seller_stocks"] if cabinet.marketplace == "wildberries" else ["catalog"]),
     }
@@ -350,8 +350,6 @@ async def scoped(cabinet_id: str, request: Request, user=Depends(current_user)):
             if cabinet is None or (cabinet.owner_id != user.id and
                                    await db.get(CabinetViewer, (cabinet_id, user.id)) is None):
                 raise HTTPException(404, "Кабинет не найден")
-            if write and cabinet.owner_id != user.id:
-                raise HTTPException(403, "Для этого кабинета доступен только просмотр.")
             yield db, cabinet
 
     if write:
@@ -406,7 +404,7 @@ async def cabinet_detail(context=Depends(scoped), user=Depends(current_user)):
 
 
 @cabinets.put("/credentials/{purpose}")
-async def replace_credentials(purpose: str, credentials: dict[str, str], context=Depends(scoped)):
+async def replace_credentials(purpose: str, credentials: dict[str, str], context=Depends(scoped), user=Depends(current_user)):
     db, cabinet = context
     if cabinet.demo or purpose != ("wb_token" if cabinet.marketplace == "wildberries" else "seller_api"):
         raise HTTPException(422, "Неподдерживаемый тип реквизитов")
@@ -435,16 +433,16 @@ async def replace_credentials(purpose: str, credentials: dict[str, str], context
     await verify_credentials(cabinet.marketplace, credentials)
     cabinet.credentials = encrypt(credentials)
     await audit(db, cabinet, "credentials_updated", "cabinet", cabinet.id, {}, {"purpose": purpose})
-    return cabinet_view(cabinet)
+    return cabinet_view(cabinet, user.id)
 
 
 @cabinets.post("/sync-runs")
-async def sync(context=Depends(scoped)):
+async def sync(context=Depends(scoped), user=Depends(current_user)):
     db, cabinet = context
     await put(db, cabinet, "settings", "last_attempt", {"at": timestamp()})
     await sync_cabinet(db, cabinet)
     await sync_summary(db, cabinet, manual=True)
-    return {"cabinet": cabinet_view(cabinet), "automation": await automation(db, cabinet)}
+    return {"cabinet": cabinet_view(cabinet, user.id), "automation": await automation(db, cabinet)}
 
 
 @cabinets.get("/sheet-summary")
@@ -467,7 +465,7 @@ async def sheet_summary(query: str = Query("", max_length=150), account: str = Q
 
 
 @cabinets.put("/sheet-summary")
-async def connect_sheet_summary(body: SheetSummaryInput, context=Depends(owner_scope)):
+async def connect_sheet_summary(body: SheetSummaryInput, context=Depends(scoped)):
     try:
         source = source_from_url(body.url)
         result = await sync_summary(*context, source=source, manual=True)
@@ -477,7 +475,7 @@ async def connect_sheet_summary(body: SheetSummaryInput, context=Depends(owner_s
 
 
 @cabinets.post("/sheet-summary/sync")
-async def refresh_sheet_summary(context=Depends(owner_scope)):
+async def refresh_sheet_summary(context=Depends(scoped)):
     result = await sync_summary(*context, manual=True)
     if not result:
         raise HTTPException(409, "Сначала подключите таблицу Google Sheets.")
@@ -1018,15 +1016,10 @@ async def audit_impact(event_id: str, days: int = Query(7, ge=1, le=30), context
 
 
 @cabinets.get("/notifications")
-async def notifications(context=Depends(scoped), user=Depends(current_user)):
+async def notifications(context=Depends(scoped)):
     rows = await records(*context, "notification")
     items = sorted((row.payload | {"id": row.key} for row in rows),
                    key=lambda item: item["created_at"], reverse=True)[:100]
-    if user.id != context[1].owner_id:
-        for item in items:
-            item.pop("chat_id", None)
-            item.pop("deliveries", None)
-            item.pop("retry_at", None)
     return {"items": items}
 
 
@@ -1079,7 +1072,7 @@ async def read_telegram(token, method, **params):
 
 
 @cabinets.get("/telegram")
-async def telegram_status(context=Depends(owner_scope)):
+async def telegram_status(context=Depends(scoped)):
     destination = await get(*context, "settings", "telegram")
     chats = telegram_recipients(destination)
     result = {"chat_id": chats[0] if chats else None,

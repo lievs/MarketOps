@@ -668,24 +668,43 @@ class MarketOpsTest(unittest.TestCase):
             self.assertIn("background.js", archive.namelist())
             self.assertIn("marketops.js", archive.namelist())
 
-    def test_cabinet_viewer_can_read_shared_finance_but_cannot_change_it(self):
-        name = f"viewer-{uuid4().hex[:8]}"
-        with TestClient(app) as viewer:
-            self.assertEqual(viewer.post("/api/v1/auth/register", json={
+    def test_cabinet_member_can_use_shared_features_until_access_is_revoked(self):
+        name = f"member-{uuid4().hex[:8]}"
+        with TestClient(app) as teammate:
+            self.assertEqual(teammate.post("/api/v1/auth/register", json={
                 "name": name, "password": "test-password-123",
             }).status_code, 201)
-            self.assertEqual(viewer.get(self.root + "/reports/pulse").status_code, 404)
+            headers = {"X-CSRF-Token": teammate.cookies["marketops_csrf"]}
+            self.assertEqual(teammate.get(self.root + "/reports/pulse").status_code, 404)
+            self.assertEqual(teammate.post(self.root + "/sync-runs", json={}, headers=headers).status_code, 404)
             member = self.request("POST", "/viewers", {"name": name}, expected=201)
             self.assertEqual(self.request("GET", "/viewers")["items"], [member])
-            self.assertEqual(viewer.get("/api/v1/cabinets").json()["items"][0]["access_role"], "viewer")
-            self.assertEqual(viewer.get(self.root + "/reports/pnl").status_code, 200)
-            self.assertEqual(viewer.get(self.root + "/inventory").status_code, 200)
-            self.assertEqual(viewer.get(self.root + "/telegram").status_code, 403)
-            self.assertEqual(viewer.post(self.root + "/sync-runs", json={}, headers={
-                "X-CSRF-Token": viewer.cookies["marketops_csrf"],
-            }).status_code, 403)
+            self.assertEqual(teammate.get("/api/v1/cabinets").json()["items"][0]["access_role"], "member")
+            self.assertEqual(teammate.get(self.root + "/reports/pnl").status_code, 200)
+            self.assertEqual(teammate.get(self.root + "/telegram").status_code, 200)
+            self.assertEqual(teammate.post(self.root + "/sync-runs", json={}).status_code, 403)
+            sync = teammate.post(self.root + "/sync-runs", json={}, headers=headers)
+            self.assertEqual(sync.status_code, 200)
+            self.assertEqual(sync.json()["cabinet"]["access_role"], "member")
+
+            draft = {"digest_enabled": True, "metrics": ["carts"], "events": []}
+            saved = teammate.put(self.root + "/notification-preferences", json=draft, headers=headers)
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(self.request("GET", "/notification-preferences")["settings"]["metrics"], ["carts"])
+            with patch("app.main.telegram_read", AsyncMock(return_value={"id": 1234})), patch(
+                "app.main.telegram", AsyncMock(return_value="sent")
+            ) as send:
+                bot = teammate.put(self.root + "/telegram", headers=headers, json={
+                    "bot_token": "123456789:" + "a" * 35, "chat_id": "1234",
+                })
+                self.assertEqual(bot.status_code, 200)
+                self.assertEqual(teammate.post(self.root + "/telegram/test", json={}, headers=headers).status_code, 200)
+                self.assertIn("Корзины:", send.await_args.args[2])
+            self.assertEqual(teammate.get(self.root + "/viewers").status_code, 403)
+            self.assertEqual(teammate.delete(self.root + f"/viewers/{member['id']}", headers=headers).status_code, 403)
             self.request("DELETE", f"/viewers/{member['id']}", expected=204)
-            self.assertEqual(viewer.get(self.root + "/reports/pnl").status_code, 404)
+            self.assertEqual(teammate.get(self.root + "/reports/pnl").status_code, 404)
+            self.assertEqual(teammate.put(self.root + "/notification-preferences", json=draft, headers=headers).status_code, 404)
 
     def test_bulk_dry_run_updates_campaigns_once(self):
         body = {"mode": "auto", "dry_run": True}

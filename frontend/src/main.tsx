@@ -1,4 +1,4 @@
-import { createContext, FormEvent, ReactNode, useCallback, useContext, useEffect, useRef, useState } from 'react'
+import { FormEvent, ReactNode, useCallback, useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import {
   Activity, ArrowDownRight, ArrowRight, ArrowUpRight, AudioLines, Bell, Boxes, CalendarDays,
@@ -13,14 +13,13 @@ import './styles.css'
 type Cabinet = {
   id: string; name: string; marketplace: 'wildberries' | 'ozon'; demo: boolean; timezone: string
   status: string; last_sync_at: string | null; sync_error: string | null; streams: string[]
-  access_role?: 'owner' | 'viewer'
+  access_role?: 'owner' | 'member'
   stream_statuses?: Record<string, { count?: number; error?: string | null; synced_at?: string }>
 }
 type User = { id: string; name: string }
 type Metric = { value: string | null; previous_value: string | null; change_pct: string | null; change_pp: string | null }
 type Metrics = Record<string, Metric>
 type Pulse = { status: string; date: string; totals: Metrics; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
-const CabinetReadOnly = createContext(false)
 type Point = { date: string; metrics: Record<string, string | null>; status: string }
 type Campaign = { id: string; name: string; sku: string | null; status: string; bid: string | null; bid_min?: string | null; bid_max?: string | null; bid_unit?: string | null; mode: string; dry_run: boolean; version: number }
 type Rule = {
@@ -451,7 +450,6 @@ function Advertising({ root, revision, cabinet, refresh, onCreate, statistics }:
   root: string; revision: number; cabinet: Cabinet; refresh: () => void; onCreate: () => void
   statistics: FetchState<AdvertisingReport>
 }) {
-  const readOnly = useContext(CabinetReadOnly)
   const campaigns = useQuery<List<Campaign>>(root + '/campaigns?status=active', revision)
   const [bulkFeedback, setBulkFeedback] = useState('')
   const rules = useQuery<List<Rule>>(root + '/ad-rules', revision)
@@ -464,7 +462,7 @@ function Advertising({ root, revision, cabinet, refresh, onCreate, statistics }:
     <Panel title="Активные кампании" detail={statistics.value?.first_data_date && statistics.value.last_data_date
       ? `Статистика за ${asDate(statistics.value.first_data_date)} — ${asDate(statistics.value.last_data_date)}`
       : cabinet.demo ? 'Авторежим применяет изменения к демоданным' : 'Для реального кабинета доступен Dry Run'}
-      action={!readOnly && <div className="toolbar">
+      action={<div className="toolbar">
         <button className="button small" disabled={busy || !campaigns.value?.items.length}
           title="Включить проверку по активным, приостановленным и готовым к запуску кампаниям"
           onClick={() => void run(async () => {
@@ -485,7 +483,7 @@ function Advertising({ root, revision, cabinet, refresh, onCreate, statistics }:
             ? `${number(item.bid_min)}–${number(item.bid_max)} ₽`
             : item.bid_min != null || item.bid != null ? `${number(item.bid_min ?? item.bid)} ₽` : '—'}
             {item.bid_unit && <small className="inline-detail">{item.bid_unit.toUpperCase()}</small>}</td>
-          <td><select className="field compact" aria-label={`Режим ${item.name}`} disabled={busy || readOnly}
+          <td><select className="field compact" aria-label={`Режим ${item.name}`} disabled={busy}
             value={item.mode === 'manual' ? 'manual' : item.dry_run ? 'dry' : 'auto'}
             onChange={event => {
               const selected = event.target.value
@@ -500,18 +498,18 @@ function Advertising({ root, revision, cabinet, refresh, onCreate, statistics }:
           </select></td></tr>)}
       </Table> : <Empty>Активных кампаний пока нет</Empty>}</Data>
     </Panel>
-    <Panel title="Правила рекламы" action={!readOnly && <button className="button primary" onClick={onCreate}><CirclePlus size={16} /> Правило</button>}>
+    <Panel title="Правила рекламы" action={<button className="button primary" onClick={onCreate}><CirclePlus size={16} /> Правило</button>}>
       <Data query={rules}>{data => data.items.length ? <Table dense headers={['Правило', 'Условие', 'Тип', 'Состояние', 'Действие']}>
         {data.items.map(item => <tr key={item.id}>
           <td><strong>{item.name}</strong><small>{item.category_id ?? item.campaign_id ?? 'Все кампании кабинета'}</small></td>
           <td>{item.conditions.map((cond, index) => <small key={index}>{metricNames[cond.metric]} {({ gt: '>', lt: '<', gte: '≥', lte: '≤', eq: '=' })[cond.op]} {cond.value}</small>)}</td>
           <td>{item.kind === 'bid' ? 'Ставка' : 'Алерт'}</td>
-          <td><button className="button small" disabled={busy || readOnly} onClick={() => void run(async () => {
+          <td><button className="button small" disabled={busy} onClick={() => void run(async () => {
             await api(root + '/ad-rules/' + item.id, 'PATCH', { enabled: !item.enabled }, item.version); refresh()
           })}>{item.enabled ? 'Включено' : 'Отключено'}</button></td>
-          <td>{!readOnly && <button className="text-button danger" disabled={busy} onClick={() => void run(async () => {
+          <td><button className="text-button danger" disabled={busy} onClick={() => void run(async () => {
             await api(root + '/ad-rules/' + item.id, 'DELETE', undefined, item.version); refresh()
-          })}>В архив</button>}</td>
+          })}>В архив</button></td>
         </tr>)}
       </Table> : <Empty>Добавьте правило для ставок или уведомлений</Empty>}</Data>
     </Panel>
@@ -551,7 +549,6 @@ function StockForm({ item, root, fixedWindow, onSaved }: { item: Item; root: str
 }
 
 function Inventory({ root, revision, refresh, fixedWindow }: { root: string; revision: number; refresh: () => void; fixedWindow: boolean }) {
-  const readOnly = useContext(CabinetReadOnly)
   const [days, setDays] = useState(14)
   const [status, setStatus] = useState('')
   const [item, setItem] = useState<Item | null>(null)
@@ -570,7 +567,7 @@ function Inventory({ root, revision, refresh, fixedWindow }: { root: string; rev
   </div>}>
     <Data query={query}>{data => {
       const items = data.items.filter(item => !status || (status === 'overstock' ? item.is_excess : item.status === status))
-      return items.length ? <Table dense headers={readOnly ? headers.slice(0, -1) : headers}>
+      return items.length ? <Table dense headers={headers}>
         {items.map(item => <tr key={item.sku} className={['low', 'critical'].includes(item.status) ? 'stock-low' : item.is_excess ? 'stock-excess' : undefined}>
           <td><strong>{item.name}</strong><small className="inline-detail">{item.sku} · {item.category}</small></td>
           {fixedWindow ? <>
@@ -580,7 +577,7 @@ function Inventory({ root, revision, refresh, fixedWindow }: { root: string; rev
           <td>{number(item.coverage_days)}</td>
           {!fixedWindow && <><td>{money(item.retail_value)}</td><td>{money(item.capital)}</td></>}
           <td>{number(item.excess_days_threshold)} дн.</td>
-          <td><Badge status={item.status} /></td>{!readOnly && <td><button className="text-button" onClick={() => setItem(item)}>Настроить</button></td>}
+          <td><Badge status={item.status} /></td><td><button className="text-button" onClick={() => setItem(item)}>Настроить</button></td>
         </tr>)}
       </Table> : <Empty>По выбранным условиям товаров нет</Empty>
     }}</Data>
@@ -649,7 +646,6 @@ function checkCompetitorsInBrowser(cabinetId: string, sku?: string): Promise<Bro
 }
 
 function Competitors({ root, cabinetId, revision, refresh }: { root: string; cabinetId: string; revision: number; refresh: () => void }) {
-  const readOnly = useContext(CabinetReadOnly)
   const [captured, setCaptured] = useState(0)
   const query = useQuery<List<Competitor>>(root + '/competitors', revision + captured)
   useEffect(() => {
@@ -692,7 +688,7 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
       }
     })
   }
-  return <Panel title="Цены конкурентов" action={!readOnly && <div className="toolbar">
+  return <Panel title="Цены конкурентов" action={<div className="toolbar">
     <a className="button" href="/downloads/chrome" target="_blank" rel="noopener">Скачать расширение Chrome</a>
     <button className="button" disabled={busy || !(query.value?.items.some(item => item.marketplace === 'wildberries'))} onClick={() => void run(async () => {
       setFeedback('Проверка в Chrome…')
@@ -708,15 +704,15 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
     })}><RefreshCw size={15} /> Проверить цены</button>
     <button className="button primary" disabled={busy} onClick={() => setCreating(true)}><CirclePlus size={16} /> Конкурент</button>
   </div>}>
-    {!readOnly && <div hidden data-marketops-cabinet={cabinetId} data-marketops-browser-prices="" />}
-    {!readOnly && <details className="finance-note">
+    <div hidden data-marketops-cabinet={cabinetId} data-marketops-browser-prices="" />
+    <details className="finance-note">
       <summary>Как сохранить цену из Chrome</summary>
       <ol>
         <li>Распакуйте ZIP. В Chrome откройте <code>chrome://extensions</code>, включите режим разработчика и загрузите папку с файлом <code>manifest.json</code>.</li>
         <li>Откройте этот раздел в отдельной вкладке, нажмите на иконку расширения и выберите «Подключить вкладку MarketOps».</li>
         <li>На карточке WB нажмите «Считать и сохранить цену» или включите «Проверять список раз в час». Для проверки по расписанию оставьте Chrome запущенным.</li>
       </ol>
-    </details>}
+    </details>
     {feedback && <div className="finance-note" role="status">{feedback}</div>}
     {error && !selected && !removing && <div className="error" role="alert">{error}</div>}
     <Data query={query}>{data => data.items.length ? <Table dense headers={['Карточка', 'Бренд', 'Название товара', 'Цена до скидки', 'Цена без кошелька', 'С WB Кошельком', 'Источник и статус', 'Действие']}>
@@ -740,10 +736,10 @@ function Competitors({ root, cabinetId, revision, refresh }: { root: string; cab
           <td>{item.brand || '—'}</td><td>{item.name || 'Не получено'}</td><td>{preciseMoney(priceFor('regular')?.price)}</td><td>{preciseMoney(currentPrice?.price)}</td>
           <td>{preciseMoney(walletPrice?.price)}</td>
           <td>{status}{observed && <small>{timeFormat.format(new Date(observed))}</small>}</td>
-          <td>{!readOnly && <div className="toolbar">
+          <td><div className="toolbar">
             <button className="text-button" onClick={() => setSelected(item)}>Внести цену</button>
             <button className="text-button danger" onClick={() => setRemoving(item)}>Удалить</button>
-          </div>}</td>
+          </div></td>
         </tr>
       })}
     </Table> : <Empty>Добавьте карточку конкурента по артикулу или ссылке</Empty>}</Data>
@@ -891,8 +887,8 @@ function nextCalendarDay(day: string) {
   return date.toISOString().slice(0, 10)
 }
 
-function BalanceStatement({ root, range, revision, refresh, ready }: {
-  root: string; range: { from: string; to: string }; revision: number; refresh: () => void; ready: boolean
+function BalanceStatement({ root, range, revision, refresh }: {
+  root: string; range: { from: string; to: string }; revision: number; refresh: () => void
 }) {
   const dates = new URLSearchParams({ date_from: range.from, date_to: range.to })
   const query = useQuery<FinanceBalanceData>(root + '/finance-balance?' + dates, revision)
@@ -908,9 +904,9 @@ function BalanceStatement({ root, range, revision, refresh, ready }: {
       <td><strong>{label}</strong><small className="inline-detail">{financeDate(date)}</small></td>
       <td className="number-cell"><strong>{preciseMoney(result.value)}</strong></td>
       <td><div className="balance-source">{sourceNames[result.source]}
-        {ready && <button type="button" className="text-button" onClick={() => setEdit({
+        <button type="button" className="text-button" onClick={() => setEdit({
           kind: 'opening', date: checkpoint, amount: result.source === 'confirmed' ? result.value ?? '' : '',
-        })}>{result.source === 'confirmed' ? 'Уточнить' : 'Указать'}</button>}
+        })}>{result.source === 'confirmed' ? 'Уточнить' : 'Указать'}</button>
       </div></td>
     </tr>
   }
@@ -922,9 +918,9 @@ function BalanceStatement({ root, range, revision, refresh, ready }: {
           <h2>Баланс взаиморасчётов</h2>
           {data.current_wb && <p>Текущий баланс WB {preciseMoney(data.current_wb.current)} · Доступно к выводу {preciseMoney(data.current_wb.for_withdraw)} · {timeFormat.format(new Date(data.current_wb.observed_at))}</p>}
         </div>
-        {ready && <button className="button small" onClick={() => setEdit({ kind: 'payout', date: range.to,
+        <button className="button small" onClick={() => setEdit({ kind: 'payout', date: range.to,
           amount: data.payouts.find(item => item.date === range.to)?.amount ?? '',
-        })}><CirclePlus size={15} /> Внести выплату</button>}
+        })}><CirclePlus size={15} /> Внести выплату</button>
       </div>
       <Table dense headers={['Статья', 'Сальдо / оборот', 'Сверка']}>
         {boundary('Сальдо на начало периода', range.from, range.from, data.opening)}
@@ -948,7 +944,7 @@ function BalanceStatement({ root, range, revision, refresh, ready }: {
         <summary>Внесённые выплаты за период</summary>
         {data.payouts.map(item => <div className="balance-payout" key={item.date}>
           <span>{financeDate(item.date)} · {preciseMoney(item.amount)}</span>
-          {ready && <button className="text-button" onClick={() => setEdit({ kind: 'payout', date: item.date, amount: item.amount })}>Уточнить</button>}
+          <button className="text-button" onClick={() => setEdit({ kind: 'payout', date: item.date, amount: item.amount })}>Уточнить</button>
         </div>)}
       </details>}
     </>}</Data>
@@ -984,7 +980,6 @@ type FinanceLoad = {
 const loadingStates = { queued: 'В очереди', running: 'Загружается', waiting: 'Ожидает повтора', failed: 'Ошибка', complete: 'Загружено' }
 
 function FinanceLoadStatus({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
-  const readOnly = useContext(CabinetReadOnly)
   const [poll, setPoll] = useState(0)
   const query = useQuery<List<FinanceLoad>>(root + '/finance-operations/loads', poll + revision)
   const { error, busy, run } = useAction()
@@ -1024,7 +1019,7 @@ function FinanceLoadStatus({ root, revision, refresh }: { root: string; revision
             <> <a href="#settings">Настройки токена</a></>}</small>}
           {job.status === 'waiting' && <small>Следующая попытка · {timeFormat.format(new Date(job.next_attempt_at))}</small>}
         </td>
-        <td>{!readOnly && job.status === 'failed' && <button className="button small" disabled={busy} onClick={() => void run(async () => {
+        <td>{job.status === 'failed' && <button className="button small" disabled={busy} onClick={() => void run(async () => {
           await api(root + '/finance-operations/loads/' + job.id + '/retry', 'POST', {})
           setPoll(value => value + 1)
         })}>Повторить</button>}</td>
@@ -1047,7 +1042,6 @@ type ActComparison = FinanceAct & {
 function FinanceActs({ root, revision, refresh, chooseRange }: {
   root: string; revision: number; refresh: () => void; chooseRange: (act: FinanceAct) => void
 }) {
-  const readOnly = useContext(CabinetReadOnly)
   const list = useQuery<List<FinanceAct>>(root + '/finance-acts', revision)
   const [selected, setSelected] = useState('')
   const { busy, error, run } = useAction()
@@ -1055,7 +1049,7 @@ function FinanceActs({ root, revision, refresh, chooseRange }: {
   const act = useQuery<ActComparison>(current ? root + '/finance-acts/' + current : null, revision)
   return <section className="finance-loads">
     <h2>Акты сверки WB</h2>
-    {!readOnly && <form className="toolbar" onSubmit={event => {
+    <form className="toolbar" onSubmit={event => {
       event.preventDefault()
       const form = event.currentTarget
       const file = new FormData(form).get('act')
@@ -1067,7 +1061,7 @@ function FinanceActs({ root, revision, refresh, chooseRange }: {
     }}>
       <Field label="Акт сверки (PDF или ZIP)"><input className="field" name="act" type="file" accept=".pdf,.zip" required /></Field>
       <button className="button primary" disabled={busy}>{busy ? 'Читаем акт…' : 'Загрузить акт и сверить'}</button>
-    </form>}
+    </form>
     {error && <div className="error" role="alert">{error}</div>}
     <Data query={list}>{data => data.items.length > 0 && <Field label="Сохранённый акт">
       <select className="field" value={current} onChange={event => setSelected(event.target.value)}>
@@ -1122,7 +1116,6 @@ function FinanceOperationGroup({ label, count, settlement, path, revision, show 
 }
 
 function FinanceOperations({ root, cabinet, revision, refresh }: { root: string; cabinet: Cabinet; revision: number; refresh: () => void }) {
-  const readOnly = useContext(CabinetReadOnly)
   const [range, setRange] = useState(() => closedPeriod(cabinet.timezone, 30))
   const [draftFrom, setDraftFrom] = useState(range.from)
   const [draftTo, setDraftTo] = useState(range.to)
@@ -1152,7 +1145,7 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
       <Field label="По дату"><input className="field" type="date" value={draftTo} min={draftFrom} required onChange={event => setDraftTo(event.target.value)} /></Field>
       <Field label="Артикул WB"><input className="field" name="sku" inputMode="numeric" placeholder="Все товары" /></Field>
       <button className="button primary">Показать</button>
-      {ready && !readOnly && <button className="button" type="button" disabled={busy || !draftFrom || !draftTo || draftFrom > draftTo}
+      {ready && <button className="button" type="button" disabled={busy || !draftFrom || !draftTo || draftFrom > draftTo}
         onClick={() => void run(async () => {
           setFeedback('')
           const requested = new URLSearchParams({ date_from: draftFrom, date_to: draftTo })
@@ -1165,7 +1158,7 @@ function FinanceOperations({ root, cabinet, revision, refresh }: { root: string;
       setDraftFrom(act.date_from); setDraftTo(act.date_to); setRange({ from: act.date_from, to: act.date_to }); setOperation(''); setSku('')
     }} />}
     {ready && <FinanceLoadStatus root={root} revision={revision} refresh={refresh} />}
-    {ready && <BalanceStatement root={root} range={range} revision={revision} refresh={refresh} ready={!readOnly} />}
+    {ready && <BalanceStatement root={root} range={range} revision={revision} refresh={refresh} />}
     {(error || feedback) && <div className={error ? 'error' : 'finance-note'} role={error ? 'alert' : 'status'}>{error || feedback}</div>}
     <Data query={query}>{data => <>
       <div className="finance-note finance-tools">
@@ -1309,7 +1302,6 @@ function sheetColumnWidths(schema: SheetSchema) {
 }
 
 function SheetSummary({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
-  const readOnly = useContext(CabinetReadOnly)
   const [search, setSearch] = useState('')
   const [account, setAccount] = useState('')
   const [status, setStatus] = useState('')
@@ -1366,12 +1358,12 @@ function SheetSummary({ root, revision, refresh }: { root: string; revision: num
   const rowsRevision = revision + (data?.synced_at ? new Date(data.synced_at).getTime() : 0)
   return <Panel title="Свод поставок WB"
     detail={data?.synced_at ? `Данные из Google Sheets · ${timeFormat.format(new Date(data.synced_at))}` : undefined}
-    action={!readOnly && data?.configured && <button className="button" disabled={busy} onClick={() => void run(async () => {
+    action={data?.configured && <button className="button" disabled={busy} onClick={() => void run(async () => {
       const result = await api<{ error: string | null }>(route + '/sync', 'POST', {})
       refresh()
       if (result.error) throw new Error(result.error)
     })}><RefreshCw size={16} /> Синхронизировать таблицу</button>}>
-    {!readOnly && data && <details className="finance-note" open={!data.configured || undefined}>
+    {data && <details className="finance-note" open={!data.configured || undefined}>
       <summary>{data.configured ? 'Источник Google Sheets' : 'Подключить Google Sheets'}</summary>
       <form className="toolbar sheet-source" onSubmit={event => {
         event.preventDefault()
@@ -1576,8 +1568,7 @@ function NotificationBuilder({ root, data, navigate }: { root: string; data: Not
 }
 
 function Notifications({ root, revision, navigate }: { root: string; revision: number; navigate: (page: Page) => void }) {
-  const readOnly = useContext(CabinetReadOnly)
-  const builder = useQuery<NoticeBuilderData>(readOnly ? null : root + '/notification-preferences', revision)
+  const builder = useQuery<NoticeBuilderData>(root + '/notification-preferences', revision)
   const query = useQuery<List<Notice>>(root + '/notifications', revision)
   return <>
     <Data query={builder}>{data => <NotificationBuilder root={root} data={data} navigate={navigate} />}</Data>
@@ -1688,7 +1679,7 @@ function CabinetAccess({ root }: { root: string }) {
   const [revision, setRevision] = useState(0)
   const query = useQuery<List<User>>(root + '/viewers', revision)
   const { busy, error, run } = useAction()
-  return <Panel title="Доступ к кабинету" detail="Добавьте зарегистрированного пользователя по логину. Ему будут доступны данные для просмотра.">
+  return <Panel title="Доступ к кабинету" detail="Добавьте зарегистрированного пользователя по логину. Пользователь сможет работать с данными и настройками кабинета.">
     <form className="form" onSubmit={event => {
       event.preventDefault()
       const form = event.currentTarget
@@ -1703,7 +1694,7 @@ function CabinetAccess({ root }: { root: string }) {
       {error && <div className="error" role="alert">{error}</div>}
     </form>
     <Data query={query}>{data => data.items.length > 0 && <Table dense headers={['Пользователь', 'Доступ', 'Действие']}>
-      {data.items.map(user => <tr key={user.id}><td>{user.name}</td><td>Просмотр</td>
+      {data.items.map(user => <tr key={user.id}><td>{user.name}</td><td>Просмотр и редактирование</td>
         <td><button className="text-button danger" disabled={busy} onClick={() => void run(async () => {
           await api(root + '/viewers/' + encodeURIComponent(user.id), 'DELETE')
           setRevision(value => value + 1)
@@ -1713,7 +1704,6 @@ function CabinetAccess({ root }: { root: string }) {
 }
 
 function Settings({ cabinet, root, revision, refresh }: { cabinet: Cabinet; root: string; revision: number; refresh: () => void }) {
-  const readOnly = useContext(CabinetReadOnly)
   const imports = useAction()
   const [feedback, setFeedback] = useState('')
   const status = useQuery<Cabinet>(root + '/sync-status', revision)
@@ -1724,7 +1714,7 @@ function Settings({ cabinet, root, revision, refresh }: { cabinet: Cabinet; root
       <div><dt>Статус</dt><dd><Badge status={cabinet.status} /></dd></div>
       <div><dt>Последний импорт</dt><dd>{cabinet.last_sync_at ? timeFormat.format(new Date(cabinet.last_sync_at)) : '—'}</dd></div>
       {cabinet.sync_error && <div><dt>Ошибка</dt><dd>{cabinet.sync_error}</dd></div>}
-    </dl>{!readOnly && !cabinet.demo && cabinet.marketplace === 'wildberries' && <WildberriesToken root={root} />}</Panel>
+    </dl>{!cabinet.demo && cabinet.marketplace === 'wildberries' && <WildberriesToken root={root} />}</Panel>
     {!cabinet.demo && cabinet.marketplace === 'wildberries' &&
       <Panel title="Автообновление Wildberries">
         <Data query={status}>{data => <dl className="details">{data.streams.map(key => {
@@ -1736,7 +1726,7 @@ function Settings({ cabinet, root, revision, refresh }: { cabinet: Cabinet; root
           </dd></div>
         })}</dl>}</Data>
       </Panel>}
-    {!readOnly && <><CabinetAccess root={root} />
+    {cabinet.access_role === 'owner' && <CabinetAccess root={root} />}
     <TelegramPanel root={root} timezone={cabinet.timezone} />
     <Panel title="Импорт данных" detail="Загрузите JSON с дневными метриками, товарами или кампаниями">
       <form className="form" onSubmit={event => {
@@ -1757,7 +1747,7 @@ function Settings({ cabinet, root, revision, refresh }: { cabinet: Cabinet; root
         {feedback && <span className="success">{feedback}</span>}
         <div className="toolbar"><button className="button primary" disabled={imports.busy}><CloudUpload size={17} /> Загрузить</button><a href="/docs" className="text-button" target="_blank" rel="noreferrer">Схема данных <ArrowUpRight size={14} /></a></div>
       </form>
-    </Panel></>}
+    </Panel>
   </div>
 }
 
@@ -1823,7 +1813,6 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [success, setSuccess] = useState('')
   const actions = useAction()
   const summary = useQuery<Pulse>(root && (page === 'overview' || page === 'pulse') ? root + '/reports/pulse' : null, revision)
-  const readOnly = cabinet?.access_role === 'viewer'
   const showAdvertising = page === 'overview' && summary.value?.status === 'pending' && cabinet?.streams.includes('advertising')
   const adStatistics = useQuery<AdvertisingReport>(root && (page === 'campaigns' || showAdvertising)
     ? root + '/reports/advertising?days=' + days : null, revision)
@@ -1918,8 +1907,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
               <DatePicker days={days} setDays={setDays} />
             </>}
             {page === 'campaigns' && cabinet && <DatePicker days={days} setDays={setDays} />}
-            {readOnly && <span className="muted">Только просмотр</span>}
-            {cabinet && !readOnly && <button className="button sync-button" disabled={actions.busy} onClick={synced}>
+            {cabinet && <button className="button sync-button" disabled={actions.busy} onClick={synced}>
               <RefreshCw size={16} className={actions.busy ? 'spin' : ''} /> <span>{actions.busy ? 'Обновление…' : 'Обновить'}</span>
             </button>}
             {page === 'settings' && <button className="button primary" onClick={() => setModal('cabinet')}><CirclePlus size={16} /> Кабинет</button>}
@@ -1930,7 +1918,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         {!cabinet && <Data query={cabinets}>{() => <Panel title="Ваши кабинеты">
           <Empty><p>Подключите Wildberries или Ozon, чтобы начать работу</p><button className="button primary" onClick={() => setModal('cabinet')}><CirclePlus size={17} /> Подключить кабинет</button></Empty>
         </Panel>}</Data>}
-        {cabinet && <CabinetReadOnly.Provider value={readOnly}><div key={cabinet.id} className="view">
+        {cabinet && <div key={cabinet.id} className="view">
           {page === 'overview' && (showAdvertising
             ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} />}</Data>
                 <AdvertisingOverview query={adStatistics} navigate={navigate} /></>
@@ -1947,7 +1935,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
           {page === 'audit' && <Audit root={root} revision={revision} />}
           {page === 'notifications' && <Notifications root={root} revision={revision} navigate={navigate} />}
           {page === 'settings' && <Settings cabinet={cabinet} root={root} revision={revision} refresh={refresh} />}
-        </div></CabinetReadOnly.Provider>}
+        </div>}
       </main>
     </div>
     {modal === 'cabinet' && <Dialog title="Подключить кабинет" onClose={() => setModal(null)}><CabinetForm onCreated={item => { choose(item.id); setModal(null); refresh() }} /></Dialog>}
