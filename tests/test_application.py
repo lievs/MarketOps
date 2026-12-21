@@ -416,7 +416,8 @@ class MarketOpsTest(unittest.TestCase):
         stock = {"sku": "A101", "name": "Товар", "stock": 50, "status": "overstock", "policy": {},
                  "price": "100", "is_excess": True, "coverage_days": "75",
                  "sales_per_day": "1", "effective_stock": "75"}
-        items = [stock]
+        no_sales = {"status": "no_sales", "sales_per_day": "0", "coverage_days": None}
+        items = [stock, stock | {"sku": "A103", "name": "Без продаж"} | no_sales]
         cabinet_id = self.root.rsplit("/", 1)[-1]
         with patch("app.automation.inventory", AsyncMock(return_value=items)), patch(
             "app.main.telegram", AsyncMock(return_value="sent")
@@ -426,6 +427,7 @@ class MarketOpsTest(unittest.TestCase):
             self.assertEqual(send.await_count, 2)
             self.assertIn("Рука на пульсе", send.await_args_list[0].args[2])
             self.assertIn("Избыток товара:\nТовар (A101) — 75 дн.", send.await_args_list[1].args[2])
+            self.assertNotIn("A103", send.await_args_list[1].args[2])
             self.request("POST", "/sync-runs", {})
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(send.await_count, 2)
@@ -439,6 +441,10 @@ class MarketOpsTest(unittest.TestCase):
             self.client.portal.call(deliver, cabinet_id)
             self.assertEqual(send.await_count, 4)
             self.assertIn("Избыток товара:\nТовар (A101) — 70 дн.\nДругой товар (A102) — 81 дн.", send.await_args.args[2])
+            stock.update(no_sales)
+            self.request("POST", "/sync-runs", {})
+            self.client.portal.call(deliver, cabinet_id)
+            self.assertEqual(send.await_count, 4)
 
     def test_telegram_sends_each_daily_message_to_multiple_chats(self):
         from app.main import deliver

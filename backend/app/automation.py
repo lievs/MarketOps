@@ -82,14 +82,14 @@ async def enqueue(db, cabinet, key, message, *, settings=None):
     })
 
 
-async def episode(db, cabinet, key, state, label, *, settings, batch=None):
+async def episode(db, cabinet, key, state, label, *, settings, batch=None, notify=True):
     row = await get(db, cabinet, "episode", key)
     previous = row.payload if row else {"active": False, "sequence": 0}
     active = state is not None
     sequence = previous["sequence"] + int(active and not previous["active"])
     state_changed = previous["state"] != state if "state" in previous else previous["active"] != active
     change = previous.get("change", previous["sequence"]) + int(state_changed)
-    if state_changed:
+    if state_changed and notify:
         if batch is not None:
             batch[active].append(label)
         else:
@@ -188,13 +188,13 @@ async def automation(db, cabinet):
             active_alerts.append(f"{stock_state} · {stock_label}")
         if enabled(settings, "overstock") and item["sales_per_day"] is not None and item["effective_stock"] is not None:
             checked_excess = True
-            excess_state = "Избыток остатков" if item["is_excess"] else None
             coverage = item["coverage_days"]
+            excess_state = "Избыток остатков" if item["is_excess"] and coverage is not None else None
             excess_label = label
             if excess_state:
-                excess_label += f" — {display_amount(coverage)} дн." if coverage is not None else " — нет продаж"
+                excess_label += f" — {display_amount(coverage)} дн."
             await episode(db, cabinet, f"excess:{sku}", excess_state, excess_label,
-                          settings=settings, batch=excess_changes)
+                          settings=settings, batch=excess_changes, notify=coverage is not None)
             if excess_state:
                 excess_now.append(excess_label)
         policy = item["policy"]
