@@ -8,6 +8,7 @@ import {
 } from 'lucide-react'
 import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts'
 import { api, ApiError } from './api'
+import logoIcon from './marketops.svg?no-inline'
 import './styles.css'
 
 type Cabinet = {
@@ -152,7 +153,7 @@ function useQuery<T>(path: string | null, revision: number): FetchState<T> {
 }
 
 function Logo() {
-  return <div className="logo"><span className="logo-icon"><AudioLines size={23} strokeWidth={2.4} /></span><span>Market<span>Ops</span></span></div>
+  return <div className="logo"><img className="logo-icon" src={logoIcon} alt="" /><span>Market<span>Ops</span></span></div>
 }
 
 function Badge({ status }: { status: string }) {

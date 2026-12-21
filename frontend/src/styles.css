@@ -28,7 +28,7 @@ small { display: block; margin-top: 4px; color: var(--muted); font-size: 12px; }
 .sidebar { background: var(--sidebar); border-right: 1px solid var(--border); height: 100dvh; position: sticky; top: 0; overflow: auto; display: flex; flex-direction: column; padding: 23px 14px 14px; }
 .logo { display: inline-flex; align-items: center; gap: 10px; font-size: 23px; font-weight: 790; letter-spacing: -.045em; line-height: 1; white-space: nowrap; }
 .logo > span:last-child > span { color: var(--accent); }
-.logo-icon { display: grid; place-items: center; border-radius: 10px; width: 36px; height: 36px; color: white; background: linear-gradient(145deg, #895af5, #5d34d3); box-shadow: 0 3px 8px #6941da30; }
+.logo-icon { border-radius: 10px; width: 36px; height: 36px; box-shadow: 0 3px 8px #6941da30; }
 .sidebar > .logo { margin: 0 10px 27px; }
 .cabinet-select { position: relative; display: flex; align-items: center; gap: 10px; min-height: 58px; border: 1px solid var(--border); border-radius: 11px; padding: 8px 10px; background: #fbfbfd; margin-bottom: 17px; }
 .market-icon { border-radius: 8px; flex: 0 0 29px; width: 29px; height: 29px; display: inline-grid; place-items: center; font-weight: 820; font-size: 15px; color: white; }
