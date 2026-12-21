@@ -7,11 +7,10 @@ from datetime import UTC, datetime, date, timedelta
 from decimal import Decimal
 from io import BytesIO
 from pathlib import Path
-from typing import Literal
 from uuid import uuid4
 from zipfile import ZIP_DEFLATED, ZipFile
 
-from fastapi import APIRouter, Depends, FastAPI, Header, HTTPException, Query, Request, Response
+from fastapi import APIRouter, Body, Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -20,14 +19,13 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.exc import IntegrityError
 
 from . import analytics
-from .automation import automation, enqueue
+from .automation import automation, daily_alert_message, enqueue
 from .db import Cabinet, CabinetViewer, Login, ROOT, Record, Session, User, initialize, timestamp
 from .demo import seed
 from .finance_balance import balance_statement, finance_windows, is_covered
 from .finance_load import ACTIVE as LOAD_ACTIVE, KIND as FINANCE_LOAD, MIN_INTERVAL, queue_months, retry_load, run_worker as run_finance_worker
 from .finance_operations import OPERATION, finance_scope, operation_filters, operation_groups, operation_row, operations_xlsx
 from .ingest import audit, ingest
-from .lost_goods import queue as queue_lost_goods, report as lost_goods_report, run_worker as run_lost_goods_worker
 from .models import (Account, AccountName, BidSettings, BrowserPriceSample, CabinetInput, CompetitorInput, FinanceOpening, FinancePayout, ImportBatch, InventoryPolicy,
                      NotificationPreferences, PriceSample, Rule, SheetSummaryInput, TelegramDiscovery, TelegramInput)
 from .notification_content import (EVENTS, METRICS, delivery_status, digest_text, enabled,
@@ -225,7 +223,6 @@ async def lifespan(_app):
     if os.getenv("MARKETOPS_SCHEDULER", "1") == "1":
         tasks.append(asyncio.create_task(scheduler()))
         tasks.append(asyncio.create_task(run_finance_worker(cabinet_lock)))
-        tasks.append(asyncio.create_task(run_lost_goods_worker(cabinet_lock)))
     try:
         yield
     finally:
@@ -618,25 +615,6 @@ def period(cabinet, start, end, *, maximum=366, default_days=30):
     if not 0 <= (end - start).days < maximum:
         raise HTTPException(422, f"Выберите период до {maximum} дней")
     return start, end
-
-
-@cabinets.get("/lost-goods")
-async def lost_goods(source: Literal["supplies", "returns"] = "supplies",
-                     page: int = Query(1, ge=1, le=10000), context=Depends(scoped)):
-    return await lost_goods_report(*context, source, page)
-
-
-@cabinets.post("/lost-goods/sync", status_code=202)
-async def sync_lost_goods(date_from: date, date_to: date, source: Literal["supplies", "returns"] = "supplies",
-                          wait_days: int = Query(7, ge=1, le=90), context=Depends(scoped)):
-    db, cabinet = context
-    if cabinet.demo or cabinet.marketplace != "wildberries":
-        raise HTTPException(409, "Для проверки подключите кабинет Wildberries.")
-    start, end = period(cabinet, date_from, date_to, maximum=31)
-    today = analytics.clock(cabinet).date()
-    if end > today:
-        raise HTTPException(422, "Дата окончания проверки не может быть в будущем.")
-    return await queue_lost_goods(db, cabinet, source, start, end, wait_days, today)
 
 
 @cabinets.get("/reports/pulse")
@@ -1147,17 +1125,35 @@ async def telegram_settings(body: TelegramInput, context=Depends(scoped)):
 
 
 @cabinets.post("/telegram/test")
-async def telegram_test(context=Depends(scoped)):
+async def telegram_test(settings: NotificationPreferences | None = Body(default=None, embed=True), context=Depends(scoped)):
+    db, cabinet = context
     destination = await get(*context, "settings", "telegram")
     token = telegram_token(destination)
     chats = telegram_recipients(destination)
     if not chats or not token:
         raise HTTPException(422, "Сначала сохраните настройки Telegram.")
+    settings = settings or await preferences(*context)
+    now = analytics.clock(cabinet)
+    messages = []
+    if settings.digest_enabled:
+        report = await analytics.pulse(db, cabinet, now.date() - timedelta(days=1))
+        messages.append(digest_text(cabinet.name, report, settings))
+    if settings.events:
+        messages.append(await daily_alert_message(db, cabinet, now, settings))
+    if not messages:
+        raise HTTPException(422, "Включите сводку или выберите хотя бы один тип алертов.")
     statuses = {}
     for chat_id in chats:
-        statuses[chat_id] = await telegram(token, chat_id, f"MarketOps · {context[1].name}\nТест уведомлений.")
+        for index, message in enumerate(messages):
+            status = await telegram(token, chat_id, f"Тест уведомлений\n{message}")
+            statuses[chat_id] = "partial" if index and status != "sent" else status
+            if status != "sent":
+                break
     if len(chats) > 1:
-        return {"status": delivery_status(statuses), "deliveries": statuses}
+        status = "partial" if "partial" in statuses.values() else delivery_status(statuses)
+        return {"status": status, "deliveries": statuses}
+    if statuses[chats[0]] == "partial":
+        raise HTTPException(502, "Сводка отправлена, но Telegram не подтвердил доставку списка алертов.")
     if statuses[chats[0]] != "sent":
         raise HTTPException(502, "Telegram не подтвердил доставку. Проверьте, что бот может писать в выбранный чат.")
     return {"status": "sent"}

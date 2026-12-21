@@ -224,59 +224,6 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(balance["opening"]["value"], "1000.00")
         self.assertEqual(self.request("GET", "/reports/pnl?date_from=2000-01-01&date_to=2000-01-02")["items"], [])
 
-    def test_lost_goods_reconciles_acceptance_and_tracks_open_seller_returns(self):
-        from app.db import Record
-        from app.lost_goods import JOB, RETURNS, SUPPLIES, run_step as scan_step
-
-        self.assertEqual(self.request("GET", "/lost-goods")["items"], [])
-        with patch("app.providers.WildberriesClient.verify", new_callable=AsyncMock):
-            created = self.client.post("/api/v1/cabinets", headers=self.headers, json={
-                "name": "WB lost goods", "marketplace": "wildberries", "credentials": {"wb_token": "fixture"},
-            })
-        self.assertEqual(created.status_code, 201)
-        cabinet_id = created.json()["id"]
-        self.root = f"/api/v1/cabinets/{cabinet_id}"
-        end = date.fromisoformat(self.request("GET", "/reports/pulse")["date"])
-        older = str(end - timedelta(days=12))
-        path = f"/lost-goods/sync?date_from={older}&date_to={end}&source="
-        supply = {"supplyID": 123, "factDate": older, "statusID": 5}
-        item = {"nmID": 1001, "barcode": "101", "quantity": 10, "acceptedQuantity": 7, "correctedQuantity": 1}
-        item_return = {"nmId": 1001, "sku": "101", "orderDt": older, "returnStatus": "В пути в ПВЗ"}
-        payloads = [
-            [supply, supply | {"supplyID": 124, "statusID": 2}],
-            [item, item | {"nmID": 1002, "acceptedQuantity": None}, item | {"nmID": 1003, "acceptedQuantity": 9}],
-            {"count": 3, "report": [item_return | {"srid": "open"},
-                                    item_return | {"srid": "completed", "completedDt": str(end)},
-                                    item_return | {"srid": "ready", "readyToReturnDt": str(end)}]},
-        ]
-
-        async def step(source):
-            async with Session.begin() as db:
-                job = await db.get(Record, (cabinet_id, JOB, source))
-                job.payload = job.payload | {"next_attempt_at": "2000-01-01T00:00:00+00:00"}
-            await scan_step(cabinet_id, source)
-
-        with patch("app.lost_goods.WildberriesClient.request", AsyncMock(side_effect=payloads)) as request:
-            queued = self.request("POST", path + "supplies", expected=202)
-            self.assertEqual(self.request("POST", path + "supplies", expected=202)["id"], queued["id"])
-            self.client.portal.call(step, "supplies")
-            self.client.portal.call(step, "supplies")
-            goods = self.request("GET", "/lost-goods")
-            self.assertEqual((goods["scan"]["status"], goods["scan"]["processed"], goods["total"]), ("complete", 1, 2))
-            items = {row["sku"]: row for row in goods["items"]}
-            self.assertEqual((items["1001"]["status"], items["1001"]["gap"]), ("acceptance_gap", 2))
-            self.assertEqual((items["1002"]["status"], items["1002"]["gap"]), ("insufficient", None))
-            self.request("POST", path + "returns", expected=202)
-            self.client.portal.call(step, "returns")
-        returns = self.request("GET", "/lost-goods?source=returns")
-        self.assertEqual(returns["scan"]["processed"], 3)
-        self.assertEqual({row["reference"]: row["status"] for row in returns["items"]}, {
-            "open": "return_delayed", "ready": "ready",
-        })
-        self.assertEqual([call.args for call in request.await_args_list], [
-            ("POST", SUPPLIES), ("GET", SUPPLIES + "/123/goods"), ("GET", RETURNS),
-        ])
-
     def test_finance_load_reports_failure_and_resumes_the_same_period(self):
         from app.providers import ProviderError
 
@@ -383,6 +330,23 @@ class MarketOpsTest(unittest.TestCase):
         with patch("app.main.telegram_read", AsyncMock(return_value={"id": 1234})):
             self.request("PUT", "/telegram", {"bot_token": "123456789:" + "a" * 35,
                                              "chat_id": "1234", "digest_time": "00:00"})
+        with patch("app.main.telegram", AsyncMock(return_value="sent")) as send:
+            self.assertEqual(self.request("POST", "/telegram/test", {}), {"status": "sent"})
+            self.assertEqual(send.await_args.args[2], "Тест уведомлений\n" + settings["preview"])
+        draft = body | {"metrics": ["carts"], "events": ["overstock"]}
+        stock = {"sku": "A101", "name": "Товар", "is_excess": True, "coverage_days": "75"}
+        with patch("app.automation.inventory", AsyncMock(return_value=[stock, stock | {
+            "sku": "A102", "coverage_days": None,
+        }])), patch("app.main.telegram", AsyncMock(return_value="sent")) as send:
+            self.assertEqual(self.request("POST", "/telegram/test", {"settings": draft}), {"status": "sent"})
+            sent = [call.args[2] for call in send.await_args_list]
+            self.assertEqual(len(sent), 2)
+            self.assertIn("Корзины:", sent[0])
+            self.assertNotIn("Заказы, шт.", sent[0])
+            self.assertIn("Избыток товара:\nТовар (A101) — 75 дн.", sent[1])
+            self.assertNotIn("A102", sent[1])
+        self.assertEqual(self.request("GET", "/notification-preferences")["settings"], body)
+        self.assertEqual(self.request("GET", "/notifications")["items"], [])
         self.request("POST", "/sync-runs", {})
         notices = self.request("GET", "/notifications")["items"]
         digests = [row for row in notices if row["event"] == "digest"]
@@ -520,7 +484,7 @@ class MarketOpsTest(unittest.TestCase):
                 self.client.portal.call(deliver, cabinet_id)
             deliveries = [(call.args[1], " · Алерты · " in call.args[2]) for call in send.await_args_list]
             self.assertEqual(deliveries, [("42", False), ("42", True), ("-10042", False), ("-10042", True)])
-        with patch("app.main.telegram", AsyncMock(side_effect=["failed", "sent"])):
+        with patch("app.main.telegram", AsyncMock(side_effect=["failed", "sent", "sent"])):
             self.assertEqual(self.request("POST", "/telegram/test", {}),
                              {"status": "partial", "deliveries": {"42": "failed", "-10042": "sent"}})
 

@@ -102,6 +102,51 @@ async def episode(db, cabinet, key, state, label, *, settings, batch=None, notif
     return sequence
 
 
+def stock_alert(item, label):
+    state = {"low": "Низкий остаток", "critical": "Критический остаток"}.get(item["status"])
+    return state, f"{label} · {item['stock']} шт." if item["stock"] is not None else label
+
+
+def excess_alert(item, label):
+    coverage = item["coverage_days"]
+    if item["is_excess"] and coverage is not None:
+        return f"{label} — {display_amount(coverage)} дн."
+    return None
+
+
+async def daily_alert_message(db, cabinet, now, settings, items=None):
+    active = []
+    excess = []
+    if enabled(settings, "ad_alert"):
+        for row in await records(db, cabinet, "episode"):
+            item = row.payload
+            if row.key.startswith("ad:") and item["active"] and item.get("label"):
+                active.append(f"{item.get('state') or 'Сработало правило рекламы'} · {item['label']}")
+    low_stock = enabled(settings, "low_stock")
+    overstock = enabled(settings, "overstock")
+    if low_stock or overstock:
+        if items is None:
+            items = await inventory(db, cabinet)
+        for item in items:
+            label = f"{item['name']} ({item['sku']})"
+            if low_stock:
+                state, message = stock_alert(item, label)
+                if state:
+                    active.append(f"{state} · {message}")
+            if overstock:
+                message = excess_alert(item, label)
+                if message:
+                    excess.append(message)
+    if {"competitor_price", "price_protection"}.intersection(settings.events):
+        since = now - timedelta(days=1)
+        for row in await records(db, cabinet, "notification"):
+            event = event_for_key(row.key)
+            if event in {"competitor_price", "price_protection"} and enabled(settings, event):
+                if datetime.fromisoformat(row.payload["created_at"]) >= since:
+                    active.append(row.payload["text"].removeprefix(f"{cabinet.name} · "))
+    return alerts_text(cabinet.name, now.date(), active, excess)
+
+
 async def automation(db, cabinet):
     now = clock(cabinet)
     settings = await preferences(db, cabinet)
@@ -114,7 +159,6 @@ async def automation(db, cabinet):
         (row.payload for row in await records(db, cabinet, "rule") if row.payload["enabled"] and not row.payload.get("archived")),
         key=lambda rule: (rule["priority"], rule["id"]),
     )
-    active_alerts = []
     checked_ads = set()
     bid_actions = 0
     for row in await records(db, cabinet, "campaign"):
@@ -135,8 +179,6 @@ async def automation(db, cabinet):
                 checked_ads.add(key)
                 state = "Сработало правило рекламы" if observed else None
                 await episode(db, cabinet, key, state, label, settings=settings)
-                if state and enabled(settings, "ad_alert"):
-                    active_alerts.append(f"{state} · {label}")
             elif observed and match is None:
                 match = rule, observed
         if match is None or campaign["mode"] != "auto" or campaign["bid"] is None:
@@ -176,27 +218,19 @@ async def automation(db, cabinet):
                           settings=settings)
     excess_initialized = await get(db, cabinet, "settings", "excess_alerts_initialized")
     checked_excess = False
-    excess_now = []
     excess_changes = {True: [], False: []}
-    for item in await inventory(db, cabinet):
+    items = await inventory(db, cabinet)
+    for item in items:
         sku = item["sku"]
         label = f"{item['name']} ({sku})"
-        stock_state = {"low": "Низкий остаток", "critical": "Критический остаток"}.get(item["status"])
-        stock_label = f"{label} · {item['stock']} шт." if item["stock"] is not None else label
+        stock_state, stock_label = stock_alert(item, label)
         sequence = await episode(db, cabinet, f"stock:{sku}", stock_state, stock_label, settings=settings)
-        if stock_state and enabled(settings, "low_stock"):
-            active_alerts.append(f"{stock_state} · {stock_label}")
         if enabled(settings, "overstock") and item["sales_per_day"] is not None and item["effective_stock"] is not None:
             checked_excess = True
-            coverage = item["coverage_days"]
-            excess_state = "Избыток остатков" if item["is_excess"] and coverage is not None else None
-            excess_label = label
-            if excess_state:
-                excess_label += f" — {display_amount(coverage)} дн."
-            await episode(db, cabinet, f"excess:{sku}", excess_state, excess_label,
-                          settings=settings, batch=excess_changes, notify=coverage is not None)
-            if excess_state:
-                excess_now.append(excess_label)
+            excess_label = excess_alert(item, label)
+            await episode(db, cabinet, f"excess:{sku}", "Избыток остатков" if excess_label else None,
+                          excess_label or label, settings=settings, batch=excess_changes,
+                          notify=item["coverage_days"] is not None)
         policy = item["policy"]
         if item["status"] != "critical" or policy.get("price_raise_pct") is None or item["price"] is None:
             continue
@@ -231,12 +265,6 @@ async def automation(db, cabinet):
         queued = await get(db, cabinet, "notification", key)
         followup = f"digest-alerts:{latest_day}"
         if queued and queued.payload["status"] == "queued" and settings.events and not await get(db, cabinet, "notification", followup):
-            since = now - timedelta(days=1)
-            for row in await records(db, cabinet, "notification"):
-                event = event_for_key(row.key)
-                if event in {"competitor_price", "price_protection"} and enabled(settings, event):
-                    created_at = datetime.fromisoformat(row.payload["created_at"])
-                    if created_at >= since:
-                        active_alerts.append(row.payload["text"].removeprefix(f"{cabinet.name} · "))
-            await enqueue(db, cabinet, followup, alerts_text(cabinet.name, now.date(), active_alerts, excess_now), settings=settings)
+            message = await daily_alert_message(db, cabinet, now, settings, items)
+            await enqueue(db, cabinet, followup, message, settings=settings)
     return {"bid_actions": bid_actions}

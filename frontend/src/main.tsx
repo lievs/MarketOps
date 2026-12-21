@@ -58,7 +58,7 @@ type AdvertisingReport = List<Point> & {
   totals: Record<string, string | null>
   campaigns: Record<string, Record<string, string | null>>
 }
-type Page = 'overview' | 'pulse' | 'campaigns' | 'inventory' | 'competitors' | 'abc' | 'pnl' | 'finance' | 'supply' | 'lost-goods' | 'audit' | 'notifications' | 'settings'
+type Page = 'overview' | 'pulse' | 'campaigns' | 'inventory' | 'competitors' | 'abc' | 'pnl' | 'finance' | 'supply' | 'audit' | 'notifications' | 'settings'
 type Modal = 'cabinet' | 'rule' | null
 type FetchState<T> = { value: T | null; error: string; loading: boolean }
 
@@ -74,7 +74,6 @@ const navigation = [
     { id: 'campaigns', label: 'Реклама', icon: Crosshair },
     { id: 'inventory', label: 'Остатки', icon: Boxes },
     { id: 'supply', label: 'Свод поставок', icon: ClipboardList },
-    { id: 'lost-goods', label: 'Потеряшки', icon: PackageSearch },
     { id: 'competitors', label: 'Конкуренты', icon: PackageSearch },
     { id: 'audit', label: 'Журнал действий', icon: ClipboardList },
   ] },
@@ -87,7 +86,7 @@ const navigation = [
 const title: Record<Page, string> = {
   overview: 'Обзор кабинета', pulse: 'Рука на пульсе', campaigns: 'Реклама', inventory: 'Остатки',
   competitors: 'Конкуренты', abc: 'ABC-анализ', pnl: 'Отчёт P&L', finance: 'Финансовые операции', supply: 'Свод поставок', audit: 'Журнал действий',
-  'lost-goods': 'Потеряшки', notifications: 'Уведомления', settings: 'Настройки кабинета',
+  notifications: 'Уведомления', settings: 'Настройки кабинета',
 }
 
 const metricNames: Record<string, string> = {
@@ -984,99 +983,6 @@ type FinanceLoad = {
 }
 const loadingStates = { queued: 'В очереди', running: 'Загружается', waiting: 'Ожидает повтора', failed: 'Ошибка', complete: 'Загружено' }
 
-const lostGoodsLabels = {
-  acceptance_gap: 'Расхождение после приёмки', acceptance_delayed: 'Приёмка затянулась',
-  insufficient: 'Недостаточно данных о приёмке', in_progress: 'Ожидается завершение',
-  return_delayed: 'Возврат задерживается', ready: 'Готов к выдаче', expired: 'Истёк срок хранения',
-}
-type LostGoodsScan = {
-  date_from: string; date_to: string; wait_days: number; status: keyof typeof loadingStates
-  processed: number; total: number | null; error: string | null; next_attempt_at: string; updated_at: string
-}
-type LostGoodsItem = {
-  id: string; reference: string; sku: string; seller_sku?: string | null; barcode?: string | null; size?: string | null
-  date: string | null; days: number | null; status: keyof typeof lostGoodsLabels
-  declared?: number; accepted?: number | null; corrected?: number; gap?: number | null
-  wb_status?: string | null; expires?: string | null; sticker?: string | null
-}
-
-function LostGoods({ root, cabinet, revision }: { root: string; cabinet: Cabinet; revision: number }) {
-  const readOnly = useContext(CabinetReadOnly)
-  const [source, setSource] = useState<'supplies' | 'returns'>('supplies')
-  const [range, setRange] = useState(() => closedPeriod(cabinet.timezone, 30))
-  const [days, setDays] = useState('7')
-  const [page, setPage] = useState(1)
-  const [poll, setPoll] = useState(0)
-  const { busy, error, run } = useAction()
-  const supported = cabinet.marketplace === 'wildberries' && !cabinet.demo
-  const route = root + '/lost-goods'
-  const query = useQuery<List<LostGoodsItem> & { scan: LostGoodsScan | null; total: number; size: number }>(
-    supported ? route + '?' + new URLSearchParams({ source, page: String(page) }) : null, revision + poll)
-  const scan = query.value?.scan
-  const active = scan && (scan.status === 'queued' || scan.status === 'running' || scan.status === 'waiting')
-  useEffect(() => {
-    if (!active) return
-    const timer = window.setInterval(() => setPoll(value => value + 1), 4000)
-    return () => window.clearInterval(timer)
-  }, [active])
-  const supply = source === 'supplies'
-  return <Panel title="Расхождения по товарам">
-    {supported ? <>
-      <form className="finance-filters" onSubmit={event => {
-        event.preventDefault()
-        void run(async () => {
-          const params = new URLSearchParams({ source, date_from: range.from, date_to: range.to, wait_days: days })
-          await api(route + '/sync?' + params, 'POST', {})
-          setPage(1)
-          setPoll(value => value + 1)
-        })
-      }}>
-        <Field label="Проверка"><select className="field" aria-label="Проверка" value={source} onChange={event => {
-          setSource(event.target.value === 'returns' ? 'returns' : 'supplies'); setPage(1)
-        }}><option value="supplies">Приёмка поставок FBW</option><option value="returns">Возвраты продавцу</option></select></Field>
-        {!readOnly && <>
-          <Field label="С даты"><input className="field" type="date" value={range.from} max={range.to} required onChange={event => setRange({ ...range, from: event.target.value })} /></Field>
-          <Field label="По дату"><input className="field" type="date" value={range.to} min={range.from} required onChange={event => setRange({ ...range, to: event.target.value })} /></Field>
-          <Field label="Порог задержки, дн."><input className="field" type="number" value={days} min={1} max={90} required onChange={event => setDays(event.target.value)} /></Field>
-          <button className="button primary" disabled={busy || Boolean(active) || query.loading && !query.value}><RefreshCw size={16} /> Проверить данные WB</button>
-        </>}
-      </form>
-      <p className="finance-note muted">{supply
-        ? 'Сравниваем заявленное и принятое количество с учётом количества по акту корректировки. Расхождение по данным WB требует проверки документов поставки.'
-        : 'Показываем активные возвраты продавцу без отметки о выдаче. Готовность к выдаче и истечение срока хранения отображаются отдельно.'}</p>
-      {error && <div className="error" role="alert">{error}</div>}
-      <Data query={query}>{data => data.scan ? <>
-        <div className="finance-note" role="status">
-          {financeDate(data.scan.date_from)} — {financeDate(data.scan.date_to)} · {loadingStates[data.scan.status]}
-          {data.scan.total != null && ` · ${data.scan.processed} / ${data.scan.total} ${supply ? 'поставок' : 'записей WB'}`}
-          {data.scan.status === 'complete' && ` · строк: ${data.total}`}
-          {data.scan.status === 'waiting' && ` · следующая попытка ${timeFormat.format(new Date(data.scan.next_attempt_at))}`}
-          {active && data.scan.total != null && data.scan.total > 0 && <progress value={data.scan.processed} max={data.scan.total} aria-label="Прогресс проверки" />}
-        </div>
-        {data.scan.error && <div className="error" role="alert">{data.scan.error}</div>}
-        {data.items.length > 0 ? <Table dense headers={['Артикул WB', supply ? 'Поставка' : 'Возврат', 'Дата', 'Дней',
-          ...(supply ? ['Заявлено', 'Принято', 'По акту', 'Расхождение'] : []), 'Статус']}>
-          {data.items.map(item => <tr key={item.id}>
-            <td><strong>{item.sku}</strong><small>{[item.seller_sku, item.barcode, item.size].filter(Boolean).join(' · ')}</small></td>
-            <td>{item.reference}{item.sticker && item.sticker !== item.reference && <small>Стикер {item.sticker}</small>}</td>
-            <td className="nowrap">{item.date ? financeDate(item.date) : '—'}</td><td>{item.days ?? '—'}</td>
-            {supply && <><td>{item.declared}</td><td>{item.accepted ?? '—'}</td><td>{item.corrected ?? '—'}</td><td>{item.gap ?? '—'}</td></>}
-            <td className={['acceptance_gap', 'acceptance_delayed', 'return_delayed', 'expired'].includes(item.status) ? 'load-error' : undefined}>
-              {lostGoodsLabels[item.status]}{item.wb_status && <small>{item.wb_status}</small>}
-              {item.expires && <small>Срок хранения {financeDate(item.expires)}</small>}
-            </td>
-          </tr>)}
-        </Table> : data.scan.status === 'complete' && <Empty>{supply ? 'Расхождений по проверенным поставкам нет' : 'Активных незакрытых возвратов за период нет'}</Empty>}
-        {data.total > data.size && <div className="finance-pagination pagination">
-          <button className="button small" disabled={page <= 1} onClick={() => setPage(page - 1)}>Назад</button>
-          <span>{page} / {Math.ceil(data.total / data.size)}</span>
-          <button className="button small" disabled={page * data.size >= data.total} onClick={() => setPage(page + 1)}>Далее</button>
-        </div>}
-      </> : <Empty>{readOnly ? 'Проверка ещё не запускалась' : 'Выберите период до 31 дня и запустите проверку'}</Empty>}</Data>
-    </> : <Empty>Подключите реальный кабинет Wildberries для проверки</Empty>}
-  </Panel>
-}
-
 function FinanceLoadStatus({ root, revision, refresh }: { root: string; revision: number; refresh: () => void }) {
   const readOnly = useContext(CabinetReadOnly)
   const [poll, setPoll] = useState(0)
@@ -1590,6 +1496,15 @@ type NoticeBuilderData = {
   settings: NoticePreferences; metrics: Record<string, string>; events: Record<string, string>; preview: string; digest_time: string
 }
 
+async function sendTelegramTest(root: string, settings?: NoticePreferences) {
+  const result = await api<{ status: string; deliveries?: Record<string, string> }>(
+    root + '/telegram/test', 'POST', settings ? { settings } : {})
+  const deliveries = Object.entries(result.deliveries ?? {})
+  const missing = deliveries.filter(([, status]) => status !== 'sent').map(([id]) => id)
+  if (missing.length) throw new Error(`Тест полностью доставлен в ${deliveries.length - missing.length} из ${deliveries.length} чатов. Проверьте чаты: ${missing.join(', ')}.`)
+  return deliveries.length ? `Тест отправлен в ${deliveries.length} чатов.` : 'Тест отправлен в Telegram.'
+}
+
 function NotificationBuilder({ root, data, navigate }: { root: string; data: NoticeBuilderData; navigate: (page: Page) => void }) {
   const [draft, setDraft] = useState(data.settings)
   const [preview, setPreview] = useState(data.preview)
@@ -1647,6 +1562,11 @@ function NotificationBuilder({ root, data, navigate }: { root: string; data: Not
           const result = await api<{ preview: string }>(root + '/notification-preferences/preview', 'POST', draft)
           setPreview(result.preview)
         })}>Обновить предпросмотр</button>
+        <button className="button small" type="button" disabled={busy || invalid || (!draft.digest_enabled && !draft.events.length)}
+          onClick={() => void run(async () => {
+            setFeedback('')
+            setFeedback(await sendTelegramTest(root, draft))
+          })}>Отправить тест в Telegram</button>
       </div>
       {(error || invalid) && <div className="error notice-footer" role="alert">{error || 'Выберите хотя бы один показатель сводки.'}</div>}
       {feedback && <div className="success notice-footer" role="status">{feedback}</div>}
@@ -1733,11 +1653,7 @@ function TelegramPanel({ root, timezone }: { root: string; timezone: string }) {
         <button className="button primary" disabled={busy}>Сохранить</button>
         <button type="button" className="button" disabled={busy || !status.value?.chat_id || !status.value?.token_configured} onClick={() => void run(async () => {
           setFeedback('')
-          const result = await api<{ status: string; deliveries?: Record<string, string> }>(root + '/telegram/test', 'POST', {})
-          const deliveries = Object.entries(result.deliveries ?? {})
-          const missing = deliveries.filter(([, value]) => value !== 'sent').map(([id]) => id)
-          if (missing.length) throw new Error(`Тест доставлен: ${deliveries.length - missing.length} из ${deliveries.length}. Проверьте чаты: ${missing.join(', ')}.`)
-          setFeedback(deliveries.length ? `Тест отправлен в ${deliveries.length} чатов` : 'Тестовое сообщение отправлено')
+          setFeedback(await sendTelegramTest(root))
         })}>Отправить тест</button>
       </div>
     </form>
@@ -2024,7 +1940,6 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             statistics={adStatistics} onCreate={() => setModal('rule')} />}
           {page === 'inventory' && <Inventory root={root} revision={revision} refresh={refresh} fixedWindow={!cabinet.demo && cabinet.marketplace === 'wildberries'} />}
           {page === 'supply' && <SheetSummary root={root} revision={revision} refresh={refresh} />}
-          {page === 'lost-goods' && <LostGoods root={root} cabinet={cabinet} revision={revision} />}
           {page === 'competitors' && <Competitors root={root} cabinetId={cabinet.id} revision={revision} refresh={refresh} />}
           {page === 'abc' && <Abc root={root} revision={revision} />}
           {page === 'pnl' && <Pnl root={root} timezone={cabinet.timezone} revision={revision} />}
