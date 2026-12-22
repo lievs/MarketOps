@@ -290,7 +290,7 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(comparison["difference"], "-1.25")
         self.assertEqual(comparison["matched_report_numbers"], 1)
 
-    def test_seller_funnel_replaces_order_statistics_without_replacing_sales(self):
+    def test_wb_summary_uses_funnel_orders_and_net_financial_sales(self):
         from app.analytics import clock
         from app.store import put
         from app.wb_data import fetch_funnel, import_stream
@@ -336,8 +336,40 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(report["orders_source"], "funnel")
         self.assertEqual(report["totals"]["orders_units"]["value"], "246.00")
         self.assertEqual(report["totals"]["orders_revenue"]["value"], "902559.00")
-        self.assertEqual(report["totals"]["sales_units"]["value"], "1.00")
+        self.assertIsNone(report["totals"]["sales_units"]["value"])
+        self.assertIn("sales_revenue", report["source_issues"])
         self.assertEqual(report["totals"]["carts"]["value"], "7.00")
+
+        day = date.fromisoformat(report["date"])
+        async def seed_finance():
+            async with Session.begin() as db:
+                cabinet = await db.get(Cabinet, cabinet_id)
+                line = {"rrDate": str(day), "nmId": 101, "subjectName": "Одежда"}
+                events = {"1": finance_event(line | {"sellerOperName": "Продажа", "quantity": 3,
+                                                      "retailAmount": "500", "forPay": "400"}),
+                          "2": finance_event(line | {"sellerOperName": "Возврат", "quantity": 1,
+                                                      "retailAmount": "75", "forPay": "60"}),
+                          "3": finance_event(line | {"sellerOperName": "Логистика", "deliveryService": "15"})}
+                await import_stream(db, cabinet, "finance", events, day + timedelta(days=1))
+                await put(db, cabinet, "wb_finance_window", "fixture", {
+                    "coverage_from": str(day - timedelta(days=1)), "coverage_to": str(day),
+                })
+                await put(db, cabinet, "product", "101", {"category": "Одежда", "name": "Товар"})
+                await put(db, cabinet, "ad_fact", "ads-fixture", {
+                    "hour": None, "spend": "50", "sku_spend": {"101": "50"},
+                }, day=str(day), subject="campaign")
+
+        self.client.portal.call(seed_finance)
+        report = self.request("GET", "/reports/pulse")
+        expected = {"sales_units": "2.00", "sales_revenue": "425.00", "returns": "75.00",
+                    "margin_rub": "325.00", "margin_pct": "76.47", "drr_sales_pct": "11.76"}
+        category = next(item for item in report["categories"] if item["category_id"] == "Одежда")
+        for key, value in expected.items():
+            self.assertEqual(report["totals"][key]["value"], value)
+            self.assertEqual(category["metrics"][key]["value"], value)
+        self.assertEqual(report["totals"]["sales_revenue"]["previous_value"], "0.00")
+        chart = self.request("GET", f"/reports/pulse/series?date_from={day}&date_to={day}")["items"][0]
+        self.assertEqual({key: chart["metrics"][key] for key in expected}, expected)
 
     def test_notification_builder_controls_digest_and_alerts(self):
         body = {"digest_enabled": True, "metrics": ["orders_units"], "include_delta": True, "events": []}

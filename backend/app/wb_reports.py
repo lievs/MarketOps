@@ -2,9 +2,10 @@
 
 from collections import defaultdict
 from dataclasses import dataclass
+from datetime import date, timedelta
 from decimal import Decimal
 
-from .store import records
+from .store import get, records
 from .wb_data import money, stream_statuses
 
 ZERO = Decimal(0)
@@ -24,6 +25,30 @@ class DailyRow:
 
 def covers(status, day):
     return bool(status and status.get("coverage_from", "9999") <= day <= status.get("coverage_to", ""))
+
+
+def is_covered(windows, start, end):
+    if start > end:
+        return True
+    cursor = start
+    for lower, upper in windows:
+        if upper < cursor:
+            continue
+        if lower > cursor:
+            return False
+        if upper >= end:
+            return True
+        cursor = upper + timedelta(days=1)
+    return False
+
+
+async def finance_windows(db, cabinet):
+    finance = await get(db, cabinet, "wb_sync", "finance")
+    candidates = [row.payload for row in await records(db, cabinet, "wb_finance_window")]
+    if finance:
+        candidates.append(finance.payload)
+    return sorted((date.fromisoformat(item["coverage_from"]), date.fromisoformat(item["coverage_to"]))
+                  for item in candidates if item.get("coverage_from") and item.get("coverage_to"))
 
 
 async def daily_operations(db, cabinet, start, end, imported, category=None, subject=None):
@@ -132,6 +157,8 @@ async def finance_report(db, cabinet, start, end, category=None, sku=None, *, da
         settlement = payout - sum(costs.values(), ZERO) + adjustments
         result[period] = costs | {
             "sales_revenue": gross, "returns": returns, "net_revenue": net, "payout": payout,
+            "net_units": Decimal(sum(units.values())),
+            "returns_units": Decimal(sum(-item["units_net"] for item in entries if item["units_net"] < 0)),
             "adjustments": adjustments, "cogs": cogs, "settlement": settlement,
             "acquiring": summed("acquiring"), "ad_spend": ads_by_period.get(period),
             "margin_rub": settlement,

@@ -20,7 +20,7 @@ type Cabinet = {
 type User = { id: string; name: string }
 type Metric = { value: string | null; previous_value: string | null; change_pct: string | null; change_pp: string | null }
 type Metrics = Record<string, Metric>
-type Pulse = { status: string; date: string; totals: Metrics; orders_source?: 'funnel' | 'operational' | null; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
+type Pulse = { status: string; date: string; totals: Metrics; orders_source?: 'funnel' | 'operational' | null; finance_sales?: boolean; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
 type Point = { date: string; metrics: Record<string, string | null>; status: string }
 type Campaign = { id: string; name: string; sku: string | null; status: string; bid: string | null; bid_min?: string | null; bid_max?: string | null; bid_unit?: string | null; mode: string; dry_run: boolean; version: number }
 type Rule = {
@@ -250,15 +250,20 @@ function marginValue(amount: string | null | undefined, percentage: string | nul
   return percentage == null ? money(amount) : `${number(percentage)}% · ${money(amount)}`
 }
 
-function SummaryCards({ metrics, issues, ordersSource }: { metrics: Metrics; issues?: Record<string, string>; ordersSource?: Pulse['orders_source'] }) {
+function SummaryCards({ metrics, issues, ordersSource, financeSales }: {
+  metrics: Metrics; issues?: Record<string, string>; ordersSource?: Pulse['orders_source']; financeSales?: boolean
+}) {
   const cards = [
     { key: 'orders_units', icon: ShoppingBag, label: 'Заказы, шт.' },
     { key: 'orders_revenue', icon: Wallet, label: 'Заказы, ₽' },
-    { key: 'sales_revenue', icon: Boxes, label: 'Продажи, шт. / ₽' },
+    { key: 'sales_revenue', icon: Boxes, label: financeSales ? 'Продажи за вычетом возвратов, шт. / ₽' : 'Продажи, шт. / ₽',
+      detail: financeSales ? 'Количество и сумма по колонке «Реализация / возврат» финансового отчёта WB' : undefined },
     { key: 'ad_spend', icon: Crosshair, label: 'Расход РК' },
     { key: 'drr_orders_pct', icon: ChartNoAxesCombined, label: 'ДРР в заказы' },
-    { key: 'drr_sales_pct', icon: ChartNoAxesCombined, label: 'ДРР в продажи' },
-    { key: 'margin_rub', icon: ClipboardList, label: 'Маржа' },
+    { key: 'drr_sales_pct', icon: ChartNoAxesCombined, label: 'ДРР в продажи',
+      detail: financeSales ? 'Расход на рекламу в процентах от реализации за вычетом возвратов' : undefined },
+    { key: 'margin_rub', icon: ClipboardList, label: 'Маржа',
+      detail: financeSales ? 'Сумма после удержаний WB, без себестоимости. Процент от реализации за вычетом возвратов' : undefined },
     { key: 'carts', icon: ShoppingBag, label: 'Корзины, факт' },
   ]
   const display = (key: string) => key === 'margin_rub'
@@ -266,11 +271,11 @@ function SummaryCards({ metrics, issues, ordersSource }: { metrics: Metrics; iss
     : key === 'sales_revenue'
       ? `${number(metrics.sales_units?.value)} / ${money(metrics.sales_revenue?.value)}`
       : metricValue(key, metrics[key]?.value)
-  return <div className="kpi-grid summary-grid">{cards.map(({ key, icon: Icon, label }) =>
+  return <div className="kpi-grid summary-grid">{cards.map(({ key, icon: Icon, label, detail }) =>
     <article className="kpi" key={key} title={['orders_units', 'orders_revenue', 'drr_orders_pct'].includes(key)
       ? ordersSource === 'funnel' ? 'Заказы из воронки продаж WB'
         : ordersSource === 'operational' ? 'Заказы по оперативному отчёту WB, без отменённых' : undefined
-      : undefined}>
+      : detail}>
       <div className="kpi-top">{label}<Icon size={16} aria-hidden="true" /></div>
       <div className="kpi-value">{display(key)}</div>
       <div className="kpi-meta">{issues?.[key] && metrics[key]?.value == null
@@ -285,7 +290,7 @@ function SummaryCards({ metrics, issues, ordersSource }: { metrics: Metrics; iss
 
 function CategoryTable({ report }: { report: Pulse }) {
   if (!report.categories.length) return <Empty>За этот день данных по категориям пока нет</Empty>
-  return <Table dense headers={['Категория', 'Заказы, шт.', 'Продажи, шт. / ₽', 'Расход РК', 'ДРР в заказы', 'ДРР в продажи', 'Маржа']}>
+  return <Table dense headers={['Категория', 'Заказы, шт.', report.finance_sales ? 'Продажи за вычетом возвратов, шт. / ₽' : 'Продажи, шт. / ₽', 'Расход РК', 'ДРР в заказы', 'ДРР в продажи', 'Маржа']}>
     {report.categories.map(({ category_id, metrics }) => <tr key={category_id}>
       <td><strong>{category_id}</strong></td><td>{number(metrics.orders_units?.value)}</td>
       <td>{number(metrics.sales_units?.value)} / {money(metrics.sales_revenue?.value)}</td><td>{money(metrics.ad_spend?.value)}</td>
@@ -299,7 +304,7 @@ function CategoryTable({ report }: { report: Pulse }) {
 function Overview({ pulse, series, navigate }: { pulse: FetchState<Pulse>; series: FetchState<List<Point>>; navigate: (page: Page) => void }) {
   const [selection, setSelection] = useState('sales_revenue')
   return <>
-    <Data query={pulse}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} />}</Data>
+    <Data query={pulse}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} financeSales={report.finance_sales} />}</Data>
     <Panel title="Динамика показателей" detail="По дням за выбранный период"
       action={<select className="field chart-filter" aria-label="Показатель графика" value={selection} onChange={event => setSelection(event.target.value)}>
         {['sales_revenue', 'orders_units', 'ad_spend', 'drr_orders_pct', 'drr_sales_pct', 'margin_rub', 'carts'].map(key => <option value={key} key={key}>{metricNames[key]}</option>)}
@@ -325,7 +330,7 @@ function PulseView({ query }: { query: FetchState<Pulse> }) {
           {report.categories.map(item => <option key={item.category_id}>{item.category_id}</option>)}
         </select>
       </div>
-      <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} ordersSource={report.orders_source} />
+      <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} ordersSource={report.orders_source} financeSales={report.finance_sales} />
       <Panel title="Категории" detail="Маржа после удержаний маркетплейса, без себестоимости">
         <CategoryTable report={report} />
       </Panel>
@@ -1924,7 +1929,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         </Panel>}</Data>}
         {cabinet && <div key={cabinet.id} className="view">
           {page === 'overview' && (showAdvertising
-            ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} />}</Data>
+            ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} financeSales={report.finance_sales} />}</Data>
                 <AdvertisingOverview query={adStatistics} navigate={navigate} /></>
             : <Overview pulse={summary} series={series} navigate={navigate} />)}
           {page === 'pulse' && <PulseView query={summary} />}

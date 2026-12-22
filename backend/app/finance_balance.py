@@ -4,33 +4,9 @@ from decimal import Decimal
 
 from .analytics import rounded
 from .store import get, records
-from .wb_reports import FINANCE_COSTS
+from .wb_reports import FINANCE_COSTS, finance_windows, is_covered
 
 ZERO = Decimal(0)
-
-
-def is_covered(windows, start, end):
-    if start > end:
-        return True
-    cursor = start
-    for lower, upper in windows:
-        if upper < cursor:
-            continue
-        if lower > cursor:
-            return False
-        if upper >= end:
-            return True
-        cursor = upper + timedelta(days=1)
-    return False
-
-
-async def finance_windows(db, cabinet):
-    finance = await get(db, cabinet, "wb_sync", "finance")
-    candidates = [row.payload for row in await records(db, cabinet, "wb_finance_window")]
-    if finance:
-        candidates.append(finance.payload)
-    return sorted((date.fromisoformat(item["coverage_from"]), date.fromisoformat(item["coverage_to"]))
-                  for item in candidates if item.get("coverage_from") and item.get("coverage_to"))
 
 
 async def balance_statement(db, cabinet, start, end):
