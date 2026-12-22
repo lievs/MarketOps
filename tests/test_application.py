@@ -290,7 +290,7 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(comparison["difference"], "-1.25")
         self.assertEqual(comparison["matched_report_numbers"], 1)
 
-    def test_wb_summary_uses_funnel_orders_and_net_financial_sales(self):
+    def test_wb_summary_uses_price_with_disc_after_returns_and_financial_margin(self):
         from app.analytics import clock
         from app.store import put
         from app.wb_data import fetch_funnel, import_stream
@@ -309,11 +309,16 @@ class MarketOpsTest(unittest.TestCase):
                 day = str(today - timedelta(days=1))
                 await put(db, cabinet, "wb_sync", "funnel", {"error": None})
                 await put(db, cabinet, "wb_sync", "orders", {"coverage_from": day, "coverage_to": day})
-                await put(db, cabinet, "wb_sync", "sales", {"coverage_from": day, "coverage_to": day})
+                await put(db, cabinet, "wb_sync", "sales", {
+                    "coverage_from": str(today - timedelta(days=2)), "coverage_to": day,
+                })
                 await put(db, cabinet, "wb_orders", "order-fixture", {"type": "order", "amount": "500"},
                           day=day, subject="different-sku")
-                await put(db, cabinet, "wb_sales", "sale-fixture", {"type": "sale", "amount": "450"},
-                          day=day, subject="different-sku")
+                for index in range(3):
+                    await put(db, cabinet, "wb_sales", f"sale-fixture-{index}", {"type": "sale", "amount": "150"},
+                              day=day, subject="101")
+                await put(db, cabinet, "wb_sales", "return-fixture", {"type": "return", "amount": "60"},
+                          day=day, subject="101")
                 if metrics is None:
                     await put(db, cabinet, "wb_funnel", f"{day}:101", {"carts": 7}, day=day, subject="101")
                     await put(db, cabinet, "wb_funnel_day", day, {"count": 1}, day=day)
@@ -337,7 +342,8 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(report["totals"]["orders_units"]["value"], "246.00")
         self.assertEqual(report["totals"]["orders_revenue"]["value"], "902559.00")
         self.assertIsNone(report["totals"]["sales_units"]["value"])
-        self.assertIn("sales_revenue", report["source_issues"])
+        self.assertEqual(report["totals"]["sales_revenue"]["value"], "390.00")
+        self.assertIn("margin_rub", report["source_issues"])
         self.assertEqual(report["totals"]["carts"]["value"], "7.00")
 
         day = date.fromisoformat(report["date"])
@@ -361,8 +367,8 @@ class MarketOpsTest(unittest.TestCase):
 
         self.client.portal.call(seed_finance)
         report = self.request("GET", "/reports/pulse")
-        expected = {"sales_units": "2.00", "sales_revenue": "425.00", "returns": "75.00",
-                    "margin_rub": "325.00", "margin_pct": "76.47", "drr_sales_pct": "11.76"}
+        expected = {"sales_units": "2.00", "sales_revenue": "390.00", "returns": "75.00",
+                    "net_revenue": "425.00", "margin_rub": "325.00", "margin_pct": "76.47", "drr_sales_pct": "12.82"}
         category = next(item for item in report["categories"] if item["category_id"] == "Одежда")
         for key, value in expected.items():
             self.assertEqual(report["totals"][key]["value"], value)

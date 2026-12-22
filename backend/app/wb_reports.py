@@ -87,8 +87,13 @@ async def daily_operations(db, cabinet, start, end, imported, category=None, sub
                 metrics[stream][money_key] = str(money(metrics[stream][money_key]) + money(event["amount"]))
         for values in metrics.values():
             current.update(values)
+        if "sales" in metrics:
+            sales = metrics["sales"]
+            current["wb_sales_net_amount"] = str(money(sales["sales_revenue"]) - money(sales["returns"]))
         daily[day, sku] = current
     for (day, sku), fields in daily.items():
+        if covers(statuses.get("sales"), day):
+            fields.setdefault("wb_sales_net_amount", "0")
         if day in funnel_days:
             if fields.get("carts") is None:
                 fields["carts"] = 0
