@@ -104,6 +104,15 @@ def apply_wb_totals(values, ads, finance):
     return values
 
 
+def apply_funnel_coverage(values, coverage):
+    if coverage is not None:
+        if values["carts"] is None:
+            values["carts"] = ZERO
+        if coverage.get("orders_loaded") and values["orders_units"] is None:
+            values.update(orders_units=ZERO, orders_revenue=ZERO)
+    return values
+
+
 async def pulse(db, cabinet, day, category=None):
     previous_day = day - timedelta(days=1)
     by_day = defaultdict(list)
@@ -111,13 +120,19 @@ async def pulse(db, cabinet, day, category=None):
         by_day[row.day].append(row.payload)
     current, previous = by_day[str(day)], by_day[str(previous_day)]
     ads, finance = await wb_totals(db, cabinet, previous_day, day)
-    a = apply_wb_totals(aggregate(current), ads.get(str(day)), finance.get(str(day)))
-    b = apply_wb_totals(aggregate(previous), ads.get(str(previous_day)), finance.get(str(previous_day)))
+    a, b = aggregate(current), aggregate(previous)
     source_issues = {}
-    if cabinet.marketplace == "wildberries" and not cabinet.demo:
+    orders_source = None
+    live_wb = cabinet.marketplace == "wildberries" and not cabinet.demo
+    if live_wb:
         for report_day, totals in ((day, a), (previous_day, b)):
-            if totals["carts"] is None and await get(db, cabinet, "wb_funnel_day", str(report_day)):
-                totals["carts"] = ZERO
+            coverage = await get(db, cabinet, "wb_funnel_day", str(report_day))
+            apply_funnel_coverage(totals, coverage.payload if coverage else None)
+            if report_day == day and totals["orders_units"] is not None:
+                orders_source = "funnel" if coverage and coverage.payload.get("orders_loaded") else "operational"
+    apply_wb_totals(a, ads.get(str(day)), finance.get(str(day)))
+    apply_wb_totals(b, ads.get(str(previous_day)), finance.get(str(previous_day)))
+    if live_wb:
         statuses = await stream_statuses(db, cabinet)
         for metric, source in (("carts", "funnel"), ("margin_rub", "finance")):
             if a[metric] is None:
@@ -142,6 +157,7 @@ async def pulse(db, cabinet, day, category=None):
         "currency": "RUB",
         "status": period_status(current or any(value is not None for value in a.values()), a),
         "source_issues": source_issues,
+        "orders_source": orders_source,
         "totals": compare(a, b),
         "categories": [
             {"category_id": name, "metrics": compare(
@@ -159,10 +175,14 @@ async def series(db, cabinet, start, end, category=None):
         by_day[row.day].append(row.payload)
     result = []
     ads, finance = await wb_totals(db, cabinet, start, end, category)
+    coverage = {}
+    if category is None and cabinet.marketplace == "wildberries" and not cabinet.demo:
+        coverage = {row.day: row.payload for row in await records(db, cabinet, "wb_funnel_day", since=str(start), until=str(end))}
     for offset in range((end - start).days + 1):
         day = str(start + timedelta(days=offset))
         rows = by_day[day]
-        totals = apply_wb_totals(aggregate(rows), ads.get(day), finance.get(day))
+        values = apply_funnel_coverage(aggregate(rows), coverage.get(day))
+        totals = apply_wb_totals(values, ads.get(day), finance.get(day))
         result.append({"date": day, "status": period_status(rows, totals),
                        "metrics": {key: rounded(value) for key, value in totals.items()}})
     return result

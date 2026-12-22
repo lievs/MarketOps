@@ -146,13 +146,21 @@ async def fetch_seller_stocks(client, charts):
 async def funnel_rows(client, start, end):
     return await pages(client, "POST", ANALYTICS + "/api/analytics/v3/sales-funnel/products",
                        lambda offset, limit: {"json": {"selectedPeriod": {"start": str(start), "end": str(end)},
-                                                       "limit": limit, "offset": offset}},
+                                                       "skipDeletedNm": False, "limit": limit, "offset": offset}},
                        lambda data: data["data"]["products"])
 
 
 async def fetch_funnel(client, day):
-    data = await funnel_rows(client, day, day)
-    return {sku_id(row["product"]["nmId"]): row["statistic"]["selected"]["cartCount"] for row in data}
+    result = {}
+    for row in await funnel_rows(client, day, day):
+        product = row["product"]
+        selected = row["statistic"]["selected"]
+        result[sku_id(product["nmId"])] = {
+            "carts": selected["cartCount"], "orders_units": selected["orderCount"],
+            "orders_revenue": str(Decimal(str(selected["orderSum"]))),
+            "name": product.get("title"), "category": product.get("subjectName"),
+        }
+    return result
 
 
 async def fetch_buyout(client, day):
@@ -277,9 +285,9 @@ async def import_stream(db, cabinet, stream, data, today):
         for row in await records(db, cabinet, "wb_funnel", since=day, until=day):
             if row.subject not in data:
                 await db.delete(row)
-        for sku, carts in data.items():
-            await put(db, cabinet, "wb_funnel", f"{day}:{sku}", {"carts": carts}, day=day, subject=sku)
-        await put(db, cabinet, "wb_funnel_day", day, {"count": len(data)}, day=day)
+        for sku, metrics in data.items():
+            await put(db, cabinet, "wb_funnel", f"{day}:{sku}", metrics, day=day, subject=sku)
+        await put(db, cabinet, "wb_funnel_day", day, {"count": len(data), "orders_loaded": True}, day=day)
     elif stream == "buyout":
         for row in await records(db, cabinet, "product"):
             await product_patch(db, cabinet, row.key, {"buyout_pct_14": data.get(row.key)})
@@ -321,7 +329,8 @@ async def sync_wb_data(db, cabinet, client, now, *, include_finance=True):
 
     async def fetch_one(name, interval, run):
         previous = statuses.get(name, {})
-        if previous.get("attempt_at"):
+        needs_order_fields = name in {"funnel", "funnel_previous"} and not previous.get("order_fields_attempted")
+        if previous.get("attempt_at") and not needs_order_fields:
             last_attempt = datetime.fromisoformat(previous["attempt_at"]).astimezone(now.tzinfo)
             new_day = name in {"funnel", "funnel_previous", "finance"} and last_attempt.date() < today
             if not new_day and now - last_attempt < timedelta(minutes=interval):
@@ -338,6 +347,8 @@ async def sync_wb_data(db, cabinet, client, now, *, include_finance=True):
         if data is None and error is None:
             continue
         status = statuses.get(name, {}) | {"attempt_at": timestamp(), "error": error}
+        if name in {"funnel", "funnel_previous"}:
+            status["order_fields_attempted"] = True
         if error is None:
             async with db.begin_nested():
                 await import_stream(db, cabinet, name, data, today)

@@ -20,7 +20,7 @@ type Cabinet = {
 type User = { id: string; name: string }
 type Metric = { value: string | null; previous_value: string | null; change_pct: string | null; change_pp: string | null }
 type Metrics = Record<string, Metric>
-type Pulse = { status: string; date: string; totals: Metrics; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
+type Pulse = { status: string; date: string; totals: Metrics; orders_source?: 'funnel' | 'operational' | null; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
 type Point = { date: string; metrics: Record<string, string | null>; status: string }
 type Campaign = { id: string; name: string; sku: string | null; status: string; bid: string | null; bid_min?: string | null; bid_max?: string | null; bid_unit?: string | null; mode: string; dry_run: boolean; version: number }
 type Rule = {
@@ -250,7 +250,7 @@ function marginValue(amount: string | null | undefined, percentage: string | nul
   return percentage == null ? money(amount) : `${number(percentage)}% · ${money(amount)}`
 }
 
-function SummaryCards({ metrics, issues }: { metrics: Metrics; issues?: Record<string, string> }) {
+function SummaryCards({ metrics, issues, ordersSource }: { metrics: Metrics; issues?: Record<string, string>; ordersSource?: Pulse['orders_source'] }) {
   const cards = [
     { key: 'orders_units', icon: ShoppingBag, label: 'Заказы, шт.' },
     { key: 'orders_revenue', icon: Wallet, label: 'Заказы, ₽' },
@@ -267,7 +267,10 @@ function SummaryCards({ metrics, issues }: { metrics: Metrics; issues?: Record<s
       ? `${number(metrics.sales_units?.value)} / ${money(metrics.sales_revenue?.value)}`
       : metricValue(key, metrics[key]?.value)
   return <div className="kpi-grid summary-grid">{cards.map(({ key, icon: Icon, label }) =>
-    <article className="kpi" key={key}>
+    <article className="kpi" key={key} title={['orders_units', 'orders_revenue', 'drr_orders_pct'].includes(key)
+      ? ordersSource === 'funnel' ? 'Заказы из воронки продаж WB'
+        : ordersSource === 'operational' ? 'Заказы по оперативному отчёту WB, без отменённых' : undefined
+      : undefined}>
       <div className="kpi-top">{label}<Icon size={16} aria-hidden="true" /></div>
       <div className="kpi-value">{display(key)}</div>
       <div className="kpi-meta">{issues?.[key] && metrics[key]?.value == null
@@ -296,7 +299,7 @@ function CategoryTable({ report }: { report: Pulse }) {
 function Overview({ pulse, series, navigate }: { pulse: FetchState<Pulse>; series: FetchState<List<Point>>; navigate: (page: Page) => void }) {
   const [selection, setSelection] = useState('sales_revenue')
   return <>
-    <Data query={pulse}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} />}</Data>
+    <Data query={pulse}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} />}</Data>
     <Panel title="Динамика показателей" detail="По дням за выбранный период"
       action={<select className="field chart-filter" aria-label="Показатель графика" value={selection} onChange={event => setSelection(event.target.value)}>
         {['sales_revenue', 'orders_units', 'ad_spend', 'drr_orders_pct', 'drr_sales_pct', 'margin_rub', 'carts'].map(key => <option value={key} key={key}>{metricNames[key]}</option>)}
@@ -322,7 +325,7 @@ function PulseView({ query }: { query: FetchState<Pulse> }) {
           {report.categories.map(item => <option key={item.category_id}>{item.category_id}</option>)}
         </select>
       </div>
-      <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} />
+      <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} ordersSource={report.orders_source} />
       <Panel title="Категории" detail="Маржа после удержаний маркетплейса, без себестоимости">
         <CategoryTable report={report} />
       </Panel>
@@ -1921,7 +1924,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
         </Panel>}</Data>}
         {cabinet && <div key={cabinet.id} className="view">
           {page === 'overview' && (showAdvertising
-            ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} />}</Data>
+            ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} />}</Data>
                 <AdvertisingOverview query={adStatistics} navigate={navigate} /></>
             : <Overview pulse={summary} series={series} navigate={navigate} />)}
           {page === 'pulse' && <PulseView query={summary} />}

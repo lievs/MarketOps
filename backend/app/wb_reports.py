@@ -28,19 +28,19 @@ def covers(status, day):
 
 async def daily_operations(db, cabinet, start, end, imported, category=None, subject=None):
     statuses = await stream_statuses(db, cabinet)
-    if not any(stream in statuses for stream in ("orders", "sales", "funnel")):
+    if not any(stream in statuses for stream in ("orders", "sales", "funnel", "funnel_previous")):
         return [row for row in imported if category is None or row.category == category]
     products = {row.key: row.payload for row in await records(db, cabinet, "product")}
     daily = {(row.day, row.subject): row.payload.copy() for row in imported}
     grouped = defaultdict(list)
-    funnel_days = {row.day for row in await records(db, cabinet, "wb_funnel_day", since=str(start), until=str(end))}
+    funnel_days = {row.day: row.payload for row in await records(db, cabinet, "wb_funnel_day", since=str(start), until=str(end))}
     for stream in ("orders", "sales", "funnel"):
         for row in await records(db, cabinet, "wb_" + stream, since=str(start), until=str(end), subject=subject):
             grouped[(row.day, row.subject)].append((stream, row.payload))
             if stream == "funnel":
-                funnel_days.add(row.day)
+                funnel_days.setdefault(row.day, {})
     for (day, sku), events in grouped.items():
-        first = next((item for stream, item in events if stream != "funnel"), {})
+        first = events[0][1]
         product = products.get(sku, {})
         current = daily.get((day, sku), {"date": day, "sku": sku,
                                         "name": product.get("name") or first.get("name") or sku,
@@ -63,9 +63,13 @@ async def daily_operations(db, cabinet, start, end, imported, category=None, sub
         for values in metrics.values():
             current.update(values)
         daily[day, sku] = current
-    for (day, _), fields in daily.items():
-        if day in funnel_days and fields.get("carts") is None:
-            fields["carts"] = 0
+    for (day, sku), fields in daily.items():
+        if day in funnel_days:
+            if fields.get("carts") is None:
+                fields["carts"] = 0
+            if funnel_days[day].get("orders_loaded"):
+                funnel = next((item for stream, item in grouped.get((day, sku), ()) if stream == "funnel"), {})
+                fields.update({key: funnel.get(key, zero) for key, zero in OPERATION_FIELDS["orders"].items()})
     return [DailyRow(day, sku, fields) for (day, sku), fields in sorted(daily.items())
             if category is None or fields.get("category") == category]
 

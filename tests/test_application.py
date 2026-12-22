@@ -290,10 +290,10 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(comparison["difference"], "-1.25")
         self.assertEqual(comparison["matched_report_numbers"], 1)
 
-    def test_carts_include_zero_for_skus_missing_from_a_loaded_funnel(self):
+    def test_seller_funnel_replaces_order_statistics_without_replacing_sales(self):
         from app.analytics import clock
         from app.store import put
-        from app.wb_data import import_stream
+        from app.wb_data import fetch_funnel, import_stream
 
         with patch("app.providers.WildberriesClient.verify", new_callable=AsyncMock):
             created = self.client.post("/api/v1/cabinets", headers=self.headers, json={
@@ -302,20 +302,42 @@ class MarketOpsTest(unittest.TestCase):
         self.assertEqual(created.status_code, 201)
         cabinet_id = created.json()["id"]
         self.root = f"/api/v1/cabinets/{cabinet_id}"
-        async def seed_funnel():
+        async def seed_funnel(metrics=None):
             async with Session.begin() as db:
                 cabinet = await db.get(Cabinet, cabinet_id)
                 today = clock(cabinet).date()
                 day = str(today - timedelta(days=1))
                 await put(db, cabinet, "wb_sync", "funnel", {"error": None})
+                await put(db, cabinet, "wb_sync", "orders", {"coverage_from": day, "coverage_to": day})
+                await put(db, cabinet, "wb_sync", "sales", {"coverage_from": day, "coverage_to": day})
                 await put(db, cabinet, "wb_orders", "order-fixture", {"type": "order", "amount": "500"},
                           day=day, subject="different-sku")
-                await import_stream(db, cabinet, "funnel", {"A101": 7}, today)
+                await put(db, cabinet, "wb_sales", "sale-fixture", {"type": "sale", "amount": "450"},
+                          day=day, subject="different-sku")
+                if metrics is None:
+                    await put(db, cabinet, "wb_funnel", f"{day}:101", {"carts": 7}, day=day, subject="101")
+                    await put(db, cabinet, "wb_funnel_day", day, {"count": 1}, day=day)
+                else:
+                    await import_stream(db, cabinet, "funnel", metrics, today)
 
         self.client.portal.call(seed_funnel)
         report = self.request("GET", "/reports/pulse")
         self.assertEqual(report["totals"]["carts"]["value"], "7.00")
         self.assertNotIn("carts", report["source_issues"])
+        self.assertEqual(report["orders_source"], "operational")
+        self.assertEqual(report["totals"]["orders_units"]["value"], "1.00")
+        with patch("app.wb_data.funnel_rows", AsyncMock(return_value=[{
+            "product": {"nmId": 101, "title": "Товар", "subjectName": "Одежда"},
+            "statistic": {"selected": {"cartCount": 7, "orderCount": 246, "orderSum": 902559, "buyoutCount": 0}},
+        }])):
+            metrics = self.client.portal.call(fetch_funnel, None, date.fromisoformat(report["date"]))
+        self.client.portal.call(seed_funnel, metrics)
+        report = self.request("GET", "/reports/pulse")
+        self.assertEqual(report["orders_source"], "funnel")
+        self.assertEqual(report["totals"]["orders_units"]["value"], "246.00")
+        self.assertEqual(report["totals"]["orders_revenue"]["value"], "902559.00")
+        self.assertEqual(report["totals"]["sales_units"]["value"], "1.00")
+        self.assertEqual(report["totals"]["carts"]["value"], "7.00")
 
     def test_notification_builder_controls_digest_and_alerts(self):
         body = {"digest_enabled": True, "metrics": ["orders_units"], "include_delta": True, "events": []}
