@@ -20,7 +20,11 @@ type Cabinet = {
 type User = { id: string; name: string }
 type Metric = { value: string | null; previous_value: string | null; change_pct: string | null; change_pp: string | null }
 type Metrics = Record<string, Metric>
-type Pulse = { status: string; date: string; totals: Metrics; orders_source?: 'funnel' | 'operational' | null; wb_net_sales?: boolean; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[] }
+type Pulse = {
+  status: string; date: string; date_from: string; date_to: string; comparison_from: string; comparison_to: string
+  days_with_data: number; period_days: number; totals: Metrics; orders_source?: 'funnel' | 'operational' | 'mixed' | null
+  wb_net_sales?: boolean; source_issues?: Record<string, string>; categories: { category_id: string; metrics: Metrics }[]
+}
 type Point = { date: string; metrics: Record<string, string | null>; status: string }
 type Campaign = { id: string; name: string; sku: string | null; status: string; bid: string | null; bid_min?: string | null; bid_max?: string | null; bid_unit?: string | null; mode: string; dry_run: boolean; version: number }
 type Rule = {
@@ -250,8 +254,8 @@ function marginValue(amount: string | null | undefined, percentage: string | nul
   return percentage == null ? money(amount) : `${number(percentage)}% · ${money(amount)}`
 }
 
-function SummaryCards({ metrics, issues, ordersSource, netSales }: {
-  metrics: Metrics; issues?: Record<string, string>; ordersSource?: Pulse['orders_source']; netSales?: boolean
+function SummaryCards({ metrics, issues, ordersSource, netSales, comparisonLabel = 'к предыдущему дню' }: {
+  metrics: Metrics; issues?: Record<string, string>; ordersSource?: Pulse['orders_source']; netSales?: boolean; comparisonLabel?: string
 }) {
   const cards = [
     { key: 'orders_units', icon: ShoppingBag, label: 'Заказы, шт.' },
@@ -274,11 +278,13 @@ function SummaryCards({ metrics, issues, ordersSource, netSales }: {
   return <div className="kpi-grid summary-grid">{cards.map(({ key, icon: Icon, label, detail }) =>
     <article className="kpi" key={key} title={['orders_units', 'orders_revenue', 'drr_orders_pct'].includes(key)
       ? ordersSource === 'funnel' ? 'Заказы из воронки продаж WB'
-        : ordersSource === 'operational' ? 'Заказы по оперативному отчёту WB, без отменённых' : undefined
+        : ordersSource === 'operational' ? 'Заказы по оперативному отчёту WB, без отменённых'
+          : ordersSource === 'mixed' ? 'Для части дней использован оперативный отчёт WB' : undefined
       : detail}>
       <div className="kpi-top">{label}<Icon size={16} aria-hidden="true" /></div>
       <div className="kpi-value">{display(key)}</div>
-      <div className="kpi-meta">{issues?.[key] && metrics[key]?.value == null
+      <div className="kpi-meta">{issues?.[key] === 'partial_period' ? <span>Данные за часть периода</span>
+        : issues?.[key] && metrics[key]?.value == null
         ? <span>{issues[key] === 'invalid_credentials'
           ? (key === 'carts' ? 'Токену нужен доступ к аналитике WB'
             : key === 'sales_revenue' ? 'Токену нужен доступ к статистике WB' : 'Токену нужен доступ к финансам WB')
@@ -286,12 +292,12 @@ function SummaryCards({ metrics, issues, ordersSource, netSales }: {
             ? (key === 'carts' ? 'Нет воронки за этот день'
               : key === 'sales_revenue' ? 'Нет статистики продаж за этот день' : 'Нет строк финотчёта за этот день')
             : issues[key] === 'pending' ? 'Ожидает загрузки из WB' : streamErrors[issues[key]] ?? 'Проверьте синхронизацию WB'}</span>
-        : <><Delta metric={metrics[key]} invert={key.startsWith('drr') || key === 'ad_spend'} /> <span>к предыдущему дню</span></>}</div>
+        : <><Delta metric={metrics[key]} invert={key.startsWith('drr') || key === 'ad_spend'} /> <span>{comparisonLabel}</span></>}</div>
     </article>)}</div>
 }
 
 function CategoryTable({ report }: { report: Pulse }) {
-  if (!report.categories.length) return <Empty>За этот день данных по категориям пока нет</Empty>
+  if (!report.categories.length) return <Empty>За выбранный период данных по категориям пока нет</Empty>
   return <Table dense headers={['Категория', 'Заказы, шт.', report.wb_net_sales ? 'Продажи за вычетом возвратов, шт. / ₽' : 'Продажи, шт. / ₽', 'Расход РК', 'ДРР в заказы', 'ДРР в продажи', 'Маржа']}>
     {report.categories.map(({ category_id, metrics }) => <tr key={category_id}>
       <td><strong>{category_id}</strong></td><td>{number(metrics.orders_units?.value)}</td>
@@ -320,24 +326,40 @@ function Overview({ pulse, series, navigate }: { pulse: FetchState<Pulse>; serie
   </>
 }
 
-function PulseView({ query }: { query: FetchState<Pulse> }) {
+function PulseView({ root, timezone, revision }: { root: string; timezone: string; revision: number }) {
   const [category, setCategory] = useState('')
-  return <Data query={query}>{report => {
-    const selected = report.categories.find(item => item.category_id === category)
-    return <>
-      <div className="report-controls">
-        <h2>Сводка за {asDate(report.date)}</h2>
-        <select className="field" value={selected?.category_id ?? ''} onChange={event => setCategory(event.target.value)} aria-label="Категория">
-          <option value="">Все категории</option>
-          {report.categories.map(item => <option key={item.category_id}>{item.category_id}</option>)}
-        </select>
-      </div>
-      <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} ordersSource={report.orders_source} netSales={report.wb_net_sales} />
-      <Panel title="Категории" detail="Маржа после удержаний маркетплейса, без себестоимости">
-        <CategoryTable report={report} />
-      </Panel>
-    </>
-  }}</Data>
+  const [range, setRange] = useState(() => closedPeriod(timezone, 1))
+  const [draft, setDraft] = useState(range)
+  const query = useQuery<Pulse>(root + '/reports/pulse?' + new URLSearchParams({ date_from: range.from, date_to: range.to }), revision)
+  return <>
+    <form className="toolbar pulse-period" onSubmit={event => { event.preventDefault(); setRange(draft) }}>
+      <Field label="С даты"><input className="field" type="date" value={draft.from} max={draft.to} required
+        onChange={event => setDraft({ ...draft, from: event.target.value })} /></Field>
+      <Field label="По дату"><input className="field" type="date" value={draft.to} min={draft.from} required
+        onChange={event => setDraft({ ...draft, to: event.target.value })} /></Field>
+      <button className="button primary">Показать</button>
+    </form>
+    <Data query={query}>{report => {
+      const selected = report.categories.find(item => item.category_id === category)
+      const multiDay = report.date_from !== report.date_to
+      return <>
+        <div className="report-controls">
+          <h2>Сводка за {multiDay ? `${financeDate(report.date_from)} — ${financeDate(report.date_to)}` : asDate(report.date)}</h2>
+          <select className="field" value={selected?.category_id ?? ''} onChange={event => setCategory(event.target.value)} aria-label="Категория">
+            <option value="">Все категории</option>
+            {report.categories.map(item => <option key={item.category_id}>{item.category_id}</option>)}
+          </select>
+        </div>
+        {multiDay && <p className="muted">Сравнение с {financeDate(report.comparison_from)} по {financeDate(report.comparison_to)}
+          {report.days_with_data < report.period_days && ` · Данные есть за ${report.days_with_data} из ${report.period_days} дн.`}</p>}
+        <SummaryCards metrics={selected?.metrics ?? report.totals} issues={report.source_issues} ordersSource={report.orders_source}
+          netSales={report.wb_net_sales} comparisonLabel={multiDay ? 'к предыдущему периоду' : undefined} />
+        <Panel title="Категории" detail="Маржа после удержаний маркетплейса, без себестоимости">
+          <CategoryTable report={report} />
+        </Panel>
+      </>
+    }}</Data>
+  </>
 }
 
 function Dialog({ title, onClose, children }: { title: string; onClose: () => void; children: ReactNode }) {
@@ -1823,7 +1845,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
   const [modal, setModal] = useState<Modal>(null)
   const [success, setSuccess] = useState('')
   const actions = useAction()
-  const summary = useQuery<Pulse>(root && (page === 'overview' || page === 'pulse') ? root + '/reports/pulse' : null, revision)
+  const summary = useQuery<Pulse>(root && page === 'overview' ? root + '/reports/pulse' : null, revision)
   const showAdvertising = page === 'overview' && summary.value?.status === 'pending' && cabinet?.streams.includes('advertising')
   const adStatistics = useQuery<AdvertisingReport>(root && (page === 'campaigns' || showAdvertising)
     ? root + '/reports/advertising?days=' + days : null, revision)
@@ -1934,7 +1956,7 @@ function Workspace({ user, onLogout }: { user: User; onLogout: () => void }) {
             ? <><Data query={summary}>{report => <SummaryCards metrics={report.totals} issues={report.source_issues} ordersSource={report.orders_source} netSales={report.wb_net_sales} />}</Data>
                 <AdvertisingOverview query={adStatistics} navigate={navigate} /></>
             : <Overview pulse={summary} series={series} navigate={navigate} />)}
-          {page === 'pulse' && <PulseView query={summary} />}
+          {page === 'pulse' && <PulseView root={root} timezone={cabinet.timezone} revision={revision} />}
           {page === 'campaigns' && <Advertising root={root} cabinet={cabinet} revision={revision} refresh={refresh}
             statistics={adStatistics} onCreate={() => setModal('rule')} />}
           {page === 'inventory' && <Inventory root={root} revision={revision} refresh={refresh} fixedWindow={!cabinet.demo && cabinet.marketplace === 'wildberries'} />}

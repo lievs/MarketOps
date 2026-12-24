@@ -377,6 +377,34 @@ class MarketOpsTest(unittest.TestCase):
         chart = self.request("GET", f"/reports/pulse/series?date_from={day}&date_to={day}")["items"][0]
         self.assertEqual({key: chart["metrics"][key] for key in expected}, expected)
 
+        earlier = day - timedelta(days=1)
+
+        async def seed_earlier_day():
+            async with Session.begin() as db:
+                cabinet = await db.get(Cabinet, cabinet_id)
+                await put(db, cabinet, "wb_sales", "earlier-sale", {"type": "sale", "amount": "100"},
+                          day=str(earlier), subject="101")
+                await put(db, cabinet, "ad_fact", "earlier-ad", {
+                    "hour": None, "spend": "100", "sku_spend": {"101": "100"},
+                }, day=str(earlier), subject="campaign")
+                event = finance_event({"rrDate": str(earlier), "nmId": 101, "subjectName": "Одежда",
+                                       "sellerOperName": "Продажа", "quantity": 1,
+                                       "retailAmount": "1000", "forPay": "500"})
+                await import_stream(db, cabinet, "finance", {"earlier-finance": event}, day + timedelta(days=1))
+
+        self.client.portal.call(seed_earlier_day)
+        interval = self.request("GET", f"/reports/pulse?date_from={earlier}&date_to={day}")
+        self.assertEqual((interval["date_from"], interval["date_to"]), (str(earlier), str(day)))
+        self.assertEqual(interval["comparison_from"], str(earlier - timedelta(days=2)))
+        self.assertEqual(interval["comparison_to"], str(earlier - timedelta(days=1)))
+        self.assertEqual(interval["days_with_data"], 2)
+        clothing = next(item["metrics"] for item in interval["categories"] if item["category_id"] == "Одежда")
+        for key, value in {"sales_units": "3.00", "sales_revenue": "490.00", "margin_rub": "825.00",
+                           "margin_pct": "57.89", "drr_sales_pct": "30.61"}.items():
+            self.assertEqual(interval["totals"][key]["value"], value)
+            self.assertEqual(clothing[key]["value"], value)
+        self.request("GET", f"/reports/pulse?date_from={day}&date_to={earlier}", expected=422)
+
     def test_notification_builder_controls_digest_and_alerts(self):
         body = {"digest_enabled": True, "metrics": ["orders_units"], "include_delta": True, "events": []}
         settings = self.request("PUT", "/notification-preferences", body)

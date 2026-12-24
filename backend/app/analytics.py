@@ -129,67 +129,109 @@ def apply_funnel_coverage(values, coverage):
     return values
 
 
-async def pulse(db, cabinet, day, category=None):
-    previous_day = day - timedelta(days=1)
-    by_day = defaultdict(list)
-    for row in await daily_rows(db, cabinet, previous_day, day):
+def pulse_period_totals(days):
+    if len(days) == 1:
+        return days[0]
+    ratios = {
+        "drr_orders_pct": ("ad_spend", "orders_revenue"),
+        "drr_sales_pct": ("ad_spend", "sales_revenue"),
+        "margin_pct": ("margin_rub", "net_revenue"),
+        "ctr_pct": ("clicks", "impressions"),
+    }
+    values = {}
+    for key in (name for name in days[0] if name not in ratios):
+        amounts = [day[key] for day in days if day[key] is not None]
+        values[key] = sum(amounts, ZERO) if amounts else None
+    for key, (numerator, denominator) in ratios.items():
+        paired = [day for day in days if day[numerator] is not None and day[denominator] is not None]
+        base = sum((day[denominator] for day in paired), ZERO)
+        values[key] = divide(sum((day[numerator] for day in paired), ZERO), base, HUNDRED) if base > 0 else None
+    return values
+
+
+async def pulse(db, cabinet, day, category=None, *, start=None):
+    start = start or day
+    length = (day - start).days + 1
+    comparison_start = start - timedelta(days=length)
+    comparison_end = start - timedelta(days=1)
+    dates = [comparison_start + timedelta(days=offset) for offset in range(2 * length)]
+    by_day, by_category = defaultdict(list), defaultdict(list)
+    for row in await daily_rows(db, cabinet, comparison_start, day):
         by_day[row.day].append(row.payload)
-    current, previous = by_day[str(day)], by_day[str(previous_day)]
-    ads, finance, windows = await wb_totals(db, cabinet, previous_day, day)
-    a, b = aggregate(current), aggregate(previous)
-    source_issues = {}
-    orders_source = None
+        by_category[row.day, row.payload["category"]].append(row.payload)
+    ads, finance, windows = await wb_totals(db, cabinet, comparison_start, day)
     live_wb = cabinet.marketplace == "wildberries" and not cabinet.demo
+    statuses, funnel, ads_by_category, finance_by_category = {}, {}, {}, {}
     if live_wb:
         statuses = await stream_statuses(db, cabinet)
-        for report_day, rows, totals in ((day, current, a), (previous_day, previous, b)):
-            key = str(report_day)
-            coverage = await get(db, cabinet, "wb_funnel_day", key)
-            apply_funnel_coverage(totals, coverage.payload if coverage else None)
-            apply_wb_totals(totals, ads.get(key), finance.get(key), covered=is_covered(windows, report_day, report_day),
-                            sales_amount=wb_net_sales(rows, statuses.get("sales"), key))
-            if report_day == day and totals["orders_units"] is not None:
-                orders_source = "funnel" if coverage and coverage.payload.get("orders_loaded") else "operational"
+        funnel = {row.day: row.payload for row in await records(
+            db, cabinet, "wb_funnel_day", since=str(comparison_start), until=str(day),
+        )}
+        ads_by_category = await wb_ads_for_days(db, cabinet, comparison_start, day, by_category=True)
+        finance_by_category = await finance_report(db, cabinet, comparison_start, day, daily=True, by_category=True)
+    covered = {report_date: is_covered(windows, report_date, report_date) for report_date in dates}
+
+    def day_totals(report_date, name=None):
+        day_key = str(report_date)
+        rows = by_day[day_key] if name is None else by_category[day_key, name]
+        values = aggregate(rows)
+        if live_wb:
+            if name is None:
+                apply_funnel_coverage(values, funnel.get(day_key))
+                ad_stats, finance_stats = ads.get(day_key), finance.get(day_key)
+            else:
+                key = (day_key, name)
+                stats = ads_by_category.get(key)
+                ad_stats = {"ad_spend": stats["ad_spend"]} if stats is not None else None
+                finance_stats = finance_by_category.get(key)
+            apply_wb_totals(values, ad_stats, finance_stats, covered=covered[report_date],
+                            sales_amount=wb_net_sales(rows, statuses.get("sales"), day_key))
+        return values
+
+    days = [day_totals(report_date) for report_date in dates]
+    current, previous = days[length:], days[:length]
+    a, b = pulse_period_totals(current), pulse_period_totals(previous)
+    names = {name for _, name in by_category} | {name for _, name in finance_by_category}
+    source_issues = {}
+    orders_source = None
+    if live_wb:
+        order_sources = {
+            "funnel" if funnel.get(str(report_date), {}).get("orders_loaded") else "operational"
+            for report_date, totals in zip(dates[length:], current) if totals["orders_units"] is not None
+        }
+        orders_source = "mixed" if len(order_sources) > 1 else next(iter(order_sources), None)
         for metric, source in (("carts", "funnel"), ("margin_rub", "finance"), ("sales_revenue", "sales")):
             if a[metric] is None:
                 status = statuses.get(source, {})
                 source_issues[metric] = status.get("error") or ("no_rows_for_date" if status.get("synced_at") else "pending")
-    names = {row["category"] for row in current + previous}
-    ads_by_category, finance_by_category = {}, {}
-    if live_wb:
-        ads_by_category = await wb_ads_for_days(db, cabinet, previous_day, day, by_category=True)
-        finance_by_category = await finance_report(db, cabinet, previous_day, day, daily=True, by_category=True)
-        names.update(name for _, name in finance_by_category)
-    categories = sorted(name for name in names if not category or name == category)
-
-    def category_totals(rows, report_date, name):
-        category_rows = [row for row in rows if row["category"] == name]
-        values = aggregate(category_rows)
-        if live_wb:
-            key = (str(report_date), name)
-            ads = ads_by_category.get(key)
-            apply_wb_totals(values, {"ad_spend": ads["ad_spend"]} if ads is not None else None,
-                            finance_by_category.get(key), covered=is_covered(windows, report_date, report_date),
-                            sales_amount=wb_net_sales(category_rows, statuses.get("sales"), key[0]))
-        return values
+            elif any(values[metric] is None for values in current):
+                source_issues[metric] = "partial_period"
+    categories = []
+    for name in sorted(names):
+        if category and name != category:
+            continue
+        category_days = [day_totals(report_date, name) for report_date in dates]
+        metrics = compare(pulse_period_totals(category_days[length:]), pulse_period_totals(category_days[:length]))
+        categories.append({"category_id": name, "metrics": metrics})
+    days_with_data = sum(any(value is not None for value in values.values()) for values in current)
     return {
         "cabinet_id": cabinet.id,
         "date": str(day),
-        "comparison_date": str(previous_day),
+        "date_from": str(start),
+        "date_to": str(day),
+        "comparison_date": str(comparison_end),
+        "comparison_from": str(comparison_start),
+        "comparison_to": str(comparison_end),
+        "days_with_data": days_with_data,
+        "period_days": length,
         "timezone": cabinet.timezone,
         "currency": "RUB",
-        "status": period_status(current or any(value is not None for value in a.values()), a),
+        "status": "partial" if 0 < days_with_data < length else period_status(days_with_data, a),
         "source_issues": source_issues,
         "orders_source": orders_source,
         "wb_net_sales": live_wb,
         "totals": compare(a, b),
-        "categories": [
-            {"category_id": name, "metrics": compare(
-                category_totals(current, day, name),
-                category_totals(previous, previous_day, name),
-            )}
-            for name in categories
-        ],
+        "categories": categories,
     }
 
 

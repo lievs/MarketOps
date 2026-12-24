@@ -616,9 +616,17 @@ def period(cabinet, start, end, *, maximum=366, default_days=30):
 
 
 @cabinets.get("/reports/pulse")
-async def pulse(day: date | None = Query(None, alias="date"), category_id: str | None = None, context=Depends(scoped)):
-    day = day or analytics.clock(context[1]).date() - timedelta(days=1)
-    return await analytics.pulse(*context, day, category_id)
+async def pulse(day: date | None = Query(None, alias="date"), date_from: date | None = None,
+                date_to: date | None = None, category_id: str | None = None, context=Depends(scoped)):
+    if date_from is not None or date_to is not None:
+        if date_from is None or date_to is None or day is not None:
+            raise HTTPException(422, "Укажите начало и конец периода.")
+        start, end = period(context[1], date_from, date_to)
+    else:
+        start = end = day or analytics.clock(context[1]).date() - timedelta(days=1)
+    if start.toordinal() <= (end - start).days + 1:
+        raise HTTPException(422, "Выберите период с доступной датой сравнения.")
+    return await analytics.pulse(*context, end, category_id, start=start)
 
 
 @cabinets.get("/reports/pulse/series")

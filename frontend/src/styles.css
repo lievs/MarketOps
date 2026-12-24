@@ -204,6 +204,7 @@ pre { padding: 10px; border-radius: 8px; background: #f4f1fc; overflow: auto; fo
 .summary-grid .kpi-top svg { color: #7d829b; flex-shrink: 0; }
 .summary-grid .kpi-value { font-size: clamp(17px, 2.04vw, 26px); }
 .report-controls { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.pulse-period { align-items: end; flex-wrap: wrap; }
 .dense-table th, .dense-table td { padding: 4px 8px; }
 .dense-table td { font-size: 12px; line-height: 1.23; }
 .dense-table .field.compact { min-height: 24px; padding: 2px 6px; font-size: 11px; }
